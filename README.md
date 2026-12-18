@@ -94,3 +94,13 @@ eko read 2026-12-01..2026-12-17   # Read a date range
 eko read today --all-branches     # Include side branches & revisions
 eko schema                        # Print JSONL schema & usage guide for agents
 ```
+
+---
+
+## Credits
+
+- [`@earendil-works/pi-tui`](https://github.com/earendil-works/pi) (MIT, created by Mario Zechner): terminal UI library powering `eko`.
+- [`pi`](https://github.com/earendil-works/pi): inspiration for the tree-based session navigation and JSONL model.
+- Built on [Node.js](https://nodejs.org/) with [TypeScript](https://www.typescriptlang.org/).
+
+Made by [Caliper Dynamics](https://caliperdynamics.com/).
