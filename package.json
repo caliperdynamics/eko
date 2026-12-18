@@ -1,0 +1,27 @@
+{
+  "name": "eko",
+  "version": "0.1.0",
+  "description": "Minimalist Pi-style terminal journal backed by append-only daily JSONL trees",
+  "type": "module",
+  "bin": {
+    "eko": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts --dev",
+    "start": "node dist/index.js",
+    "test": "node --test dist/test/*.test.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@earendil-works/pi-tui": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,236 @@
+import {
+  type AutocompleteItem,
+  type AutocompleteProvider,
+  type AutocompleteSuggestions,
+  Editor,
+  fuzzyFilter,
+  type SlashCommand,
+  type TUI,
+  type TuiMouseEvent,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import { formatTimeHHMM } from "../utils/time.js";
+import { caliper, editorTheme, theme } from "./theme.js";
+
+const TOP_BORDER_SENTINEL = "__EKO_TOP_BORDER__";
+const BOTTOM_BORDER_SENTINEL = "__EKO_BOTTOM_BORDER__";
+
+/**
+ * Slash-command-only autocomplete provider.
+ * Deliberately omits file/@/# triggers so typing `#tags` or `@names` in journal
+ * prose never pops up filesystem suggestions.
+ */
+export class SlashCommandAutocompleteProvider implements AutocompleteProvider {
+  readonly triggerCharacters: string[] = [];
+  private readonly commands: SlashCommand[];
+
+  constructor(commands: SlashCommand[]) {
+    this.commands = commands;
+  }
+
+  async getSuggestions(
+    lines: string[],
+    cursorLine: number,
+    cursorCol: number,
+  ): Promise<AutocompleteSuggestions | null> {
+    if (cursorLine !== 0) return null;
+    const currentLine = lines[0] ?? "";
+    const textBeforeCursor = currentLine.slice(0, cursorCol);
+    const trimmedStart = textBeforeCursor.trimStart();
+    if (!trimmedStart.startsWith("/")) return null;
+    if (trimmedStart.includes(" ")) return null;
+
+    const query = trimmedStart.slice(1);
+    const matches = fuzzyFilter(this.commands, query, (cmd) => cmd.name);
+    if (matches.length === 0) return null;
+
+    const items: AutocompleteItem[] = matches.map((cmd) => ({
+      value: cmd.name,
+      label: `/${cmd.name}`,
+      ...(cmd.description ? { description: cmd.description } : {}),
+    }));
+
+    return {
+      items,
+      prefix: trimmedStart,
+    };
+  }
+
+  applyCompletion(
+    lines: string[],
+    cursorLine: number,
+    cursorCol: number,
+    item: AutocompleteItem,
+    prefix: string,
+  ): { lines: string[]; cursorLine: number; cursorCol: number } {
+    const currentLine = lines[cursorLine] ?? "";
+    const beforePrefix = currentLine.slice(0, cursorCol - prefix.length);
+    const afterCursor = currentLine.slice(cursorCol);
+    const replacement = `/${item.value}`;
+    const nextLine = beforePrefix + replacement + afterCursor;
+    const nextLines = [...lines];
+    nextLines[cursorLine] = nextLine;
+    return {
+      lines: nextLines,
+      cursorLine,
+      cursorCol: beforePrefix.length + replacement.length,
+    };
+  }
+}
+
+export interface ReviseState {
+  targetId: string;
+  targetTime: string;
+}
+
+/**
+ * Retro Matrix / CRT terminal console prompt extending Pi's Editor (Option 2).
+ * Renders a sharp-cornered phosphor-green frame (`┌─ EKO // HH:MM ─┐`, `│  > ...  │`, `└─┘`)
+ * with airy internal and external padding.
+ */
+export class JournalEditor extends Editor {
+  private reviseState: ReviseState | null = null;
+  private isPastDay = false;
+  private currentDateLabel = "";
+  private hiddenAbove = 0;
+  private hiddenBelow = 0;
+
+  constructor(tui: TUI, commands: SlashCommand[]) {
+    super(tui, editorTheme, { paddingX: 0, autocompleteMaxVisible: 6 });
+    this.setAutocompleteProvider(new SlashCommandAutocompleteProvider(commands));
+  }
+
+  setReviseState(state: ReviseState | null): void {
+    this.reviseState = state;
+    this.invalidate();
+  }
+
+  getReviseState(): ReviseState | null {
+    return this.reviseState;
+  }
+
+  setDayContext(isPastDay: boolean, dateLabel: string): void {
+    this.isPastDay = isPastDay;
+    this.currentDateLabel = dateLabel;
+    this.invalidate();
+  }
+
+  private getFrameColor(): (s: string) => string {
+    if (this.reviseState || this.isPastDay) {
+      return theme.windowFrame;
+    }
+    return theme.boxBorder;
+  }
+
+  private getAccentColor(): (s: string) => string {
+    if (this.reviseState || this.isPastDay) {
+      return caliper.stamp;
+    }
+    return theme.brand;
+  }
+
+  protected override renderTopBorder(_width: number, hiddenLineCount: number): string {
+    this.hiddenAbove = hiddenLineCount;
+    return TOP_BORDER_SENTINEL;
+  }
+
+  protected override renderBottomBorder(_width: number, hiddenLineCount: number): string {
+    this.hiddenBelow = hiddenLineCount;
+    return BOTTOM_BORDER_SENTINEL;
+  }
+
+  private buildBoxTopBorder(boxWidth: number): string {
+    const frame = this.getFrameColor();
+    const accent = this.getAccentColor();
+
+    let tag: string;
+    if (this.reviseState) {
+      tag = accent(` ✎ EDITING ${this.reviseState.targetTime} · Esc cancel `);
+    } else if (this.isPastDay) {
+      tag = accent(` ${formatTimeHHMM()} → ${this.currentDateLabel} `);
+    } else {
+      tag = accent(` ${formatTimeHHMM()} `);
+    }
+
+    const scrollNote = this.hiddenAbove > 0 ? theme.muted(` ↑${this.hiddenAbove} `) : "";
+    const leftCorner = frame("┌─");
+    const rightCorner = frame("┐");
+    const used =
+      visibleWidth(leftCorner) +
+      visibleWidth(tag) +
+      visibleWidth(scrollNote) +
+      visibleWidth(rightCorner);
+    const fill = Math.max(0, boxWidth - used);
+    return leftCorner + tag + frame("─".repeat(fill)) + scrollNote + rightCorner;
+  }
+
+  private buildBoxBottomBorder(boxWidth: number): string {
+    const frame = this.getFrameColor();
+    const scrollNote = this.hiddenBelow > 0 ? theme.muted(` ↓${this.hiddenBelow} `) : "";
+    const leftCorner = frame("└");
+    const rightCorner = frame("┘");
+    const used =
+      visibleWidth(leftCorner) + visibleWidth(scrollNote) + visibleWidth(rightCorner);
+    const fill = Math.max(0, boxWidth - used);
+    return leftCorner + frame("─".repeat(fill)) + scrollNote + rightCorner;
+  }
+
+  override render(width: number): string[] {
+    const margin = " ";
+    const boxWidth = Math.max(24, width - 2); // 1-col left + 1-col right outer margin
+    const innerWidth = Math.max(10, boxWidth - 8); // "│  > " (5) + "  │" (3)
+
+    const raw = super.render(innerWidth);
+    const topIdx = raw.indexOf(TOP_BORDER_SENTINEL);
+    const bottomIdx = raw.indexOf(BOTTOM_BORDER_SENTINEL);
+
+    if (topIdx === -1 || bottomIdx === -1 || bottomIdx <= topIdx) {
+      return raw;
+    }
+
+    const frame = this.getFrameColor();
+    const bodyLines = raw.slice(topIdx + 1, bottomIdx);
+    const autocompleteLines = raw.slice(bottomIdx + 1);
+    const emptyInnerRow = `${margin}${frame("│")}${" ".repeat(boxWidth - 2)}${frame("│")}`;
+
+    const out: string[] = [
+      "", // breathing room separating entries from the CRT input box
+      margin + this.buildBoxTopBorder(boxWidth),
+      emptyInnerRow,
+    ];
+
+    for (let i = 0; i < bodyLines.length; i++) {
+      const line = bodyLines[i];
+      const promptGlyph = this.reviseState || this.isPastDay ? caliper.paper(">") : theme.brand(">");
+      const leftPrefix =
+        i === 0 ? `${frame("│")}  ${promptGlyph} ` : `${frame("│")}    `;
+      const rightSuffix = `  ${frame("│")}`;
+      out.push(margin + leftPrefix + line + rightSuffix);
+    }
+
+    out.push(emptyInnerRow);
+    out.push(margin + this.buildBoxBottomBorder(boxWidth));
+
+    if (autocompleteLines.length > 0) {
+      for (const acLine of autocompleteLines) {
+        out.push(`${margin}  ${acLine}`);
+      }
+    } else {
+      out.push(""); // breathing room above footer
+    }
+
+    return out;
+  }
+
+  override handleMouse(event: TuiMouseEvent): ReturnType<Editor["handleMouse"]> {
+    const boxWidth = Math.max(24, event.width - 2);
+    const innerWidth = Math.max(10, boxWidth - 8);
+    // Offset by 2 rows (outer blank + top inner padding) and 6 cols (" " margin + "│  > ")
+    return super.handleMouse({
+      ...event,
+      x: Math.max(0, event.x - 6),
+      y: event.y - 2,
+      width: innerWidth,
+    });
+  }
+}
