@@ -40,6 +40,7 @@ export interface ReloadState {
 }
 
 export interface EkoAppOptions {
+  version?: string;
   devMode?: boolean;
   reloadStatePath?: string;
 }
@@ -63,6 +64,7 @@ const DEV_SLASH_COMMANDS: SlashCommand[] = [
 export class EkoApp {
   private readonly terminal: ProcessTerminal;
   private readonly tui: TuiAltScreen;
+  private readonly version: string;
   private readonly devMode: boolean;
   private readonly reloadStatePath?: string;
 
@@ -85,6 +87,7 @@ export class EkoApp {
   private stopped = false;
 
   constructor(options: EkoAppOptions = {}) {
+    this.version = options.version ?? "0.1.0";
     this.devMode = Boolean(options.devMode);
     this.reloadStatePath = options.reloadStatePath;
     this.terminal = new ProcessTerminal();
@@ -97,8 +100,9 @@ export class EkoApp {
   }
 
   start(): void {
-    this.terminal.setTitle("eko");
+    this.terminal.setTitle("◉ eko");
     this.tui.start();
+    this.terminal.setProgramStatus({ state: "idle", app: "eko" });
 
     const existingConfig = loadConfig();
     if (!existingConfig) {
@@ -197,7 +201,14 @@ export class EkoApp {
     const commands = this.devMode ? DEV_SLASH_COMMANDS : BASE_SLASH_COMMANDS;
 
     this.header = new HeaderBar(this.session, this.todayDate, this.devMode);
-    this.feed = new JournalFeed(this.session, isPast);
+    this.feed = new JournalFeed(this.session, isPast, {
+      version: this.version,
+      journalPathLabel: shortenHomePath(this.journalDir),
+      getViewportRows: () => Math.max(8, (this.terminal.rows || process.stdout.rows || 24) - 10),
+      onCleanupImage: (seq) => {
+        if (process.stdout.writable) process.stdout.write(seq);
+      },
+    });
     this.editor = new JournalEditor(this.tui, commands);
     this.editor.setDayContext(isPast, this.session.date);
     this.footer = new FooterBar(this.journalDir, this.devMode);
@@ -777,6 +788,7 @@ export class EkoApp {
   shutdown(exitCode = 0): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.feed?.dispose();
     if (this.midnightTimer) clearTimeout(this.midnightTimer);
     if (this.clockTimer) clearInterval(this.clockTimer);
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
@@ -784,6 +796,7 @@ export class EkoApp {
       this.session.dispose();
       this.session = null;
     }
+    this.terminal.setProgramStatus({ state: "clear" });
     this.tui.stop();
     process.exit(exitCode);
   }

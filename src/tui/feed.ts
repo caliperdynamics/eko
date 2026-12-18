@@ -4,7 +4,8 @@ import { type Component, hyperlink, wrapTextWithAnsi } from "@earendil-works/pi-
 import type { DaySession } from "../store/day-session.js";
 import type { EntryNode } from "../store/types.js";
 import { formatDayLabel, formatTimeHHMM } from "../utils/time.js";
-import { styleProse, theme } from "./theme.js";
+import { clearEkoLogoImage, renderEkoLogoStack } from "./logo.js";
+import { caliper, styleProse, theme } from "./theme.js";
 
 const MAX_READING_MEASURE = 84;
 
@@ -21,25 +22,48 @@ interface EntryCacheItem {
  * Caches wrapped ANSI lines per entry AND caches the assembled lines array so
  * TuiMainScreen reuses unchanged offscreen lines by reference identity.
  */
+export interface JournalFeedOptions {
+  version?: string;
+  journalPathLabel?: string;
+  getViewportRows?: () => number;
+  onCleanupImage?: (seq: string) => void;
+}
+
 export class JournalFeed implements Component {
   private session: DaySession;
   private isPastDay = false;
+  private readonly options: JournalFeedOptions;
   private entryCache = new Map<string, EntryCacheItem>();
   private cachedWidth = -1;
+  private cachedRows = -1;
   private cachedVersion = -1;
   private version = 0;
   private cachedLines: readonly string[] | null = null;
+  private welcomeImageId: number | undefined;
 
-  constructor(session: DaySession, isPastDay = false) {
+  constructor(session: DaySession, isPastDay = false, options: JournalFeedOptions = {}) {
     this.session = session;
     this.isPastDay = isPastDay;
+    this.options = options;
   }
 
   setSession(session: DaySession, isPastDay: boolean): void {
+    this.clearWelcomeImage();
     this.session = session;
     this.isPastDay = isPastDay;
     this.entryCache.clear();
     this.invalidate();
+  }
+
+  dispose(): void {
+    this.clearWelcomeImage();
+  }
+
+  private clearWelcomeImage(): void {
+    if (this.welcomeImageId !== undefined) {
+      clearEkoLogoImage(this.welcomeImageId, this.options.onCleanupImage);
+      this.welcomeImageId = undefined;
+    }
   }
 
   markDirty(): void {
@@ -51,6 +75,7 @@ export class JournalFeed implements Component {
     this.entryCache.clear();
     this.version++;
     this.cachedWidth = -1;
+    this.cachedRows = -1;
     this.cachedLines = null;
   }
 
@@ -109,23 +134,84 @@ export class JournalFeed implements Component {
     return `  ${theme.muted("↳ continued from")} ${linkedLabel} ${theme.muted("(/prev)")}`;
   }
 
+  private renderEmptyWelcome(width: number, viewportRows: number, continuedLine: string | null): string[] {
+    const center = (plain: string, styled: string): string => {
+      const pad = Math.max(0, Math.floor((width - plain.length) / 2));
+      return " ".repeat(pad) + styled;
+    };
+
+    const tagline = "A journal that gets out of your way.";
+    const metaParts: string[] = [];
+    if (this.options.version) metaParts.push(`v${this.options.version.replace(/^v/, "")}`);
+    metaParts.push(formatDayLabel(this.session.date));
+    if (this.options.journalPathLabel) metaParts.push(this.options.journalPathLabel);
+    const meta = metaParts.join(" · ");
+    const hint = "Write below and press Enter to log.";
+
+    const showLogo = width >= 30 && viewportRows >= 12;
+    let logoLines: string[] = [];
+    if (showLogo) {
+      const rendered = renderEkoLogoStack(width, Math.min(8, viewportRows - 8), this.welcomeImageId);
+      this.welcomeImageId = rendered.kittyImageId;
+      logoLines = rendered.lines;
+    } else {
+      this.clearWelcomeImage();
+      logoLines = [center("EKO", theme.brand("EKO"))];
+    }
+
+    const block: string[] = [
+      ...logoLines,
+      "",
+      center(tagline, caliper.inkSoft(tagline)),
+      center(meta, caliper.inkMute(meta)),
+      "",
+      center(hint, caliper.plateBarFg(hint)),
+    ];
+
+    const topLines: string[] = continuedLine ? ["", continuedLine] : [];
+    const available = Math.max(block.length + 2, viewportRows - topLines.length);
+    const topPad = Math.max(1, Math.floor((available - block.length) / 2));
+    const out: string[] = [...topLines];
+    for (let i = 0; i < topPad; i++) out.push("");
+    out.push(...block, "");
+    return out;
+  }
+
   render(width: number): readonly string[] {
-    if (this.cachedLines && this.cachedWidth === width && this.cachedVersion === this.version) {
+    const viewportRows = this.options.getViewportRows?.() ?? 0;
+    if (
+      this.cachedLines &&
+      this.cachedWidth === width &&
+      this.cachedRows === viewportRows &&
+      this.cachedVersion === this.version
+    ) {
       return this.cachedLines;
     }
 
     const continuedLine = this.renderContinuedBanner();
     const branch = this.session.getActiveBranch();
     if (branch.length === 0) {
-      const msg = this.isPastDay
-        ? "  No entries on this branch. Press /tree to inspect branches or /today to return."
-        : "  Write what's on your mind below. Enter to log · Shift+Enter for newline · / for commands.";
-      const wrapped = wrapTextWithAnsi(theme.muted(msg), Math.max(10, width - 2));
+      if (this.isPastDay) {
+        this.clearWelcomeImage();
+        const msg =
+          "  No entries on this branch. Press /tree to inspect branches or /today to return.";
+        const wrapped = wrapTextWithAnsi(theme.muted(msg), Math.max(10, width - 2));
+        this.cachedWidth = width;
+        this.cachedRows = viewportRows;
+        this.cachedVersion = this.version;
+        this.cachedLines = continuedLine ? ["", continuedLine, "", ...wrapped, ""] : ["", ...wrapped, ""];
+        return this.cachedLines;
+      }
+
       this.cachedWidth = width;
+      this.cachedRows = viewportRows;
       this.cachedVersion = this.version;
-      this.cachedLines = continuedLine ? ["", continuedLine, "", ...wrapped, ""] : ["", ...wrapped, ""];
+      this.cachedLines = this.renderEmptyWelcome(width, viewportRows, continuedLine);
       return this.cachedLines;
     }
+
+    // Once entries exist, remove any active empty-day welcome image immediately.
+    this.clearWelcomeImage();
 
     const lines: string[] = [""];
     if (continuedLine) {
@@ -143,6 +229,7 @@ export class JournalFeed implements Component {
     lines.push("");
 
     this.cachedWidth = width;
+    this.cachedRows = viewportRows;
     this.cachedVersion = this.version;
     this.cachedLines = lines;
     return this.cachedLines;

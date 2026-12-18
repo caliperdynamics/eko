@@ -68,7 +68,9 @@ function main(): void {
       runDevSupervisor();
     }
 
+    process.title = "eko";
     const app = new EkoApp({
+      version: VERSION,
       devMode,
       reloadStatePath: process.env.EKO_RELOAD_STATE_FILE,
     });
