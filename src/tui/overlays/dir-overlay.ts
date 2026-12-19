@@ -97,7 +97,7 @@ export class DirOverlay implements Component, Focusable {
     const innerWidth = Math.max(20, width - 4);
     const title =
       this.mode === "setup"
-        ? "EKO · FIRST-RUN SETUP"
+        ? "EKO | FIRST-RUN SETUP"
         : "CHANGE JOURNAL DIRECTORY";
 
     const body: string[] = [];
@@ -144,8 +144,8 @@ export class DirOverlay implements Component, Focusable {
 
     const footerHint =
       this.mode === "setup"
-        ? theme.muted("Enter confirm · Ctrl+C quit")
-        : theme.muted("Enter move journals · Esc cancel");
+        ? theme.muted("Enter confirm | Ctrl+C quit")
+        : theme.muted("Enter move journals | Esc cancel");
 
     return renderBoxFrame(title, body, width, footerHint);
   }

@@ -258,6 +258,7 @@ In-TUI commands:
   /today   Return to today's journal
   /dir     Change journal directory and move all daily journals
   /help    Show commands and the current version
+  /tutorial Replay the first-run dialog (dev mode only)
   /reload  Reload latest build in-place (dev mode only, Ctrl+R)
   /quit    Exit eko
 

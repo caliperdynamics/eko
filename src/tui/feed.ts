@@ -5,7 +5,7 @@ import type { DaySession } from "../store/day-session.js";
 import type { EntryNode } from "../store/types.js";
 import { formatDayLabel, formatTimeHHMM } from "../utils/time.js";
 import { clearEkoLogoImage, renderEkoLogoStack } from "./logo.js";
-import { caliper, styleProse, theme } from "./theme.js";
+import { applyFieldScrim, caliper, styleProse, theme } from "./theme.js";
 
 const MAX_READING_MEASURE = 92;
 /** Half the spare width, so the entry column sits in the center. */
@@ -190,14 +190,6 @@ export class JournalFeed implements Component {
       return " ".repeat(pad) + styled;
     };
 
-    const tagline = "A calm captain's log for interstitial journaling.";
-    const metaParts: string[] = [];
-    if (this.options.version) metaParts.push(`v${this.options.version.replace(/^v/, "")}`);
-    metaParts.push(formatDayLabel(this.session.date));
-    if (this.options.journalPathLabel) metaParts.push(this.options.journalPathLabel);
-    const meta = metaParts.join(" · ");
-    const hint = "Write below and press Enter to log.";
-
     const showLogo = width >= 30 && viewportRows >= 12;
     let logoLines: string[] = [];
     if (showLogo) {
@@ -209,11 +201,17 @@ export class JournalFeed implements Component {
       logoLines = [center("EKO", theme.brand("EKO"))];
     }
 
+    const metaParts: string[] = [];
+    if (this.options.version) metaParts.push(`v${this.options.version.replace(/^v/, "")}`);
+    metaParts.push(formatDayLabel(this.session.date));
+    if (this.options.journalPathLabel) metaParts.push(this.options.journalPathLabel);
+    const meta = metaParts.join(" · ");
+    const hint = "Write below and press Enter to log.";
+
     const block: string[] = [
       ...logoLines,
       "",
-      center(tagline, caliper.inkSoft(tagline)),
-      center(meta, caliper.inkMute(meta)),
+      center(meta, theme.muted(meta)),
       "",
       center(hint, caliper.plateBarFg(hint)),
     ];
@@ -237,7 +235,7 @@ export class JournalFeed implements Component {
       this.cachedRows === viewportRows &&
       this.cachedVersion === this.version
     ) {
-      return this.cachedLines;
+      return applyFieldScrim(this.cachedLines);
     }
 
     const { measure, leftPad } = this.layoutFor(width);
@@ -256,14 +254,14 @@ export class JournalFeed implements Component {
         this.cachedLines = continuedLine
           ? ["", pad + continuedLine, "", ...wrapped, ""]
           : ["", ...wrapped, ""];
-        return this.cachedLines;
+        return applyFieldScrim(this.cachedLines);
       }
 
       this.cachedWidth = width;
       this.cachedRows = viewportRows;
       this.cachedVersion = this.version;
       this.cachedLines = this.renderEmptyWelcome(width, viewportRows, continuedLine);
-      return this.cachedLines;
+      return applyFieldScrim(this.cachedLines);
     }
 
     // Once entries exist, remove any active empty-day welcome image immediately.
@@ -288,6 +286,6 @@ export class JournalFeed implements Component {
     this.cachedRows = viewportRows;
     this.cachedVersion = this.version;
     this.cachedLines = lines;
-    return this.cachedLines;
+    return applyFieldScrim(this.cachedLines);
   }
 }

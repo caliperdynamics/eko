@@ -12,7 +12,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { formatTimeHHMM } from "../utils/time.js";
-import { caliper, editorTheme, theme } from "./theme.js";
+import { applyFieldScrim, caliper, editorTheme, theme } from "./theme.js";
 
 const TOP_BORDER_SENTINEL = "__EKO_TOP_BORDER__";
 const BOTTOM_BORDER_SENTINEL = "__EKO_BOTTOM_BORDER__";
@@ -242,7 +242,7 @@ export class JournalEditor extends Editor {
     const bottomIdx = raw.indexOf(BOTTOM_BORDER_SENTINEL);
 
     if (topIdx === -1 || bottomIdx === -1 || bottomIdx <= topIdx) {
-      return raw;
+      return applyFieldScrim(raw);
     }
 
     const frame = this.getFrameColor();
@@ -281,7 +281,7 @@ export class JournalEditor extends Editor {
       out.push(""); // breathing room above footer
     }
 
-    return out;
+    return applyFieldScrim(out);
   }
 
   override handleMouse(event: TuiMouseEvent): ReturnType<Editor["handleMouse"]> {

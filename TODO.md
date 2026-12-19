@@ -6,12 +6,11 @@
 Ideas parked for post-v1 iterations:
 
 ## Before launch
-- [ ] **Interactive `/tutorial`:** A short guided pass, opened only with `/tutorial`, that shows what an entry, a branch, and a past day are, then returns to today's prompt. No startup splash.
-- [ ] **README:** Rewrite the public README before calling this a launch. Version stays `0.1.0` until then.
+- [x] **First-run tutorial:** Before the directory prompt, the logo talks through what an interstitial journal is and asks for one practice Enter. Esc skips. The line is not saved. Dev mode replays it with `/tutorial`.
+- [ ] **Product copy:** Rewrite the tutorial, the website (caliperdynamics.com/eko), the README, and the empty new-day page so a new user can tell what this is in one read. Say what an interstitial journal is, that you type and press Enter, and that each day is a plain file. Version stays `0.1.0` until the README is part of that pass.
 
 ## High Priority
 - [ ] **Semantic database:** Build a local derived semantic/vector index over all `YYYY-MM-DD.jsonl` files (keeping `.jsonl` as the single source of truth) so both you and LLM agents can retrieve entries by *concept/meaning* across years.
-- [ ] **Hybrid view toggle:** Optional chronological full-day view with threaded/indented branches alongside the default Pure Pi active-branch mode.
 - [ ] **Themes (`/theme`):** Switchable TUI color palettes stored in `config.json` (default: Caliper Dynamics pure monochrome; future: phosphor-green Matrix/CRT, amber VT100, cyan/slate).
 - [ ] **Logo & optional splash screen:** Parked for now (dropped startup splash so `eko` opens instantaneously straight into today's prompt).
 - [x] **File-over-app external edit safety:** Trailing-newline guard before appending, pre-write freshness check (prevents accidental forks across concurrent terminals), and live directory-level `fs.watch` + stat fallback reload without touching unsent drafts.

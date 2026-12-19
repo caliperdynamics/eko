@@ -65,6 +65,61 @@ export const editorTheme: EditorTheme = {
 };
 
 /**
+ * While a popup is open, field truecolor is scaled by 58/244.
+ * Paper `#f4f4f4` lands on hairline `#3a3a3a` and the overlay frame
+ * stays the brightest ink on screen.
+ */
+const FIELD_SCRIM_NUM = 58;
+const FIELD_SCRIM_DEN = 244;
+const TRUECOLOR_RE = /\x1b\[([34])8;2;(\d{1,3});(\d{1,3});(\d{1,3})m/g;
+
+function scaleChannel(channel: string): string {
+  return String(Math.round((Number(channel) * FIELD_SCRIM_NUM) / FIELD_SCRIM_DEN));
+}
+
+const MUTED_FG = `\x1b[38;2;${scaleChannel("244")};${scaleChannel("244")};${scaleChannel("244")}m`;
+const KITTY_IMAGE = "\x1b_G";
+const ITERM2_IMAGE = "\x1b]1337;File=";
+
+function isImageLine(line: string): boolean {
+  return line.includes(KITTY_IMAGE) || line.includes(ITERM2_IMAGE);
+}
+
+let fieldScrim = false;
+
+export function setFieldScrim(active: boolean): void {
+  fieldScrim = active;
+}
+
+/** Scale one rendered field line. Image lines pass through unchanged. */
+export function muteFieldLine(line: string): string {
+  if (line.length === 0 || isImageLine(line)) return line;
+  const scaled = line.replace(
+    TRUECOLOR_RE,
+    (_match, plane: string, r: string, g: string, b: string) =>
+      `\x1b[${plane}8;2;${scaleChannel(r)};${scaleChannel(g)};${scaleChannel(b)}m`,
+  );
+  // `\x1b[0m` / `\x1b[39m` restore the terminal default foreground, which is
+  // usually as bright as paper. Put the muted ink back after each reset.
+  const recessed = scaled.replaceAll("\x1b[0m", `\x1b[0m${MUTED_FG}`).replaceAll("\x1b[39m", MUTED_FG);
+  return MUTED_FG + recessed;
+}
+
+export function paintField(text: string): string {
+  return fieldScrim ? muteFieldLine(text) : text;
+}
+
+export function fieldChrome(paint: (text: string) => string): (text: string) => string {
+  return (text) => paintField(paint(text));
+}
+
+/** Dim a component's lines while a popup is open. Returns the same array when the scrim is off. */
+export function applyFieldScrim(lines: readonly string[]): string[] {
+  if (!fieldScrim) return lines as string[];
+  return lines.map(muteFieldLine);
+}
+
+/**
  * Highlights inline #tags inside journal prose with subtle Caliper-style underline (#bdbdbd),
  * restoring --ink-soft (#e4e4e4) on surrounding body text.
  */

@@ -1,7 +1,7 @@
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { DaySession } from "../store/day-session.js";
 import { formatDayLabel } from "../utils/time.js";
-import { theme } from "./theme.js";
+import { applyFieldScrim, theme } from "./theme.js";
 
 export class HeaderBar implements Component {
   private session: DaySession;
@@ -29,7 +29,7 @@ export class HeaderBar implements Component {
 
   render(width: number): readonly string[] {
     if (this.cachedLines && this.cachedWidth === width) {
-      return this.cachedLines;
+      return applyFieldScrim(this.cachedLines);
     }
 
     const isPast = this.session.date !== this.todayDate;
@@ -80,6 +80,6 @@ export class HeaderBar implements Component {
     const rule = theme.border("─".repeat(Math.max(1, width)));
     this.cachedWidth = width;
     this.cachedLines = [topLine, rule];
-    return this.cachedLines;
+    return applyFieldScrim(this.cachedLines);
   }
 }

@@ -11,7 +11,7 @@ import {
 import type { DaySummary } from "../../store/types.js";
 import { formatDayLabel } from "../../utils/time.js";
 import { theme } from "../theme.js";
-import { renderBoxFrame } from "./box-frame.js";
+import { type BoxFooter, renderBoxFrame } from "./box-frame.js";
 
 export interface ResumeOverlayCallbacks {
   onSelectDate: (date: string) => void;
@@ -154,6 +154,7 @@ export class ResumeOverlay implements Component, Focusable {
     const title = `ARCHIVE (${this.allDays.length} ${this.allDays.length === 1 ? "day" : "days"})`;
 
     const body: string[] = [];
+    let rangeInfo: string | undefined;
     body.push(...this.filterInput.render(innerWidth));
     body.push(theme.border("─".repeat(innerWidth)));
 
@@ -173,7 +174,7 @@ export class ResumeOverlay implements Component, Focusable {
         const badgeStr = badges.length > 0 ? ` (${badges.join(", ")})` : "";
 
         const branchStr = day.branchCount > 1 ? ` ⎇${day.branchCount}` : "";
-        const meta = `${String(day.activeEntryCount).padStart(2, " ")}e · ${String(day.wordCount).padStart(4, " ")}w${branchStr}`;
+        const meta = `${String(day.activeEntryCount).padStart(2, " ")}e | ${String(day.wordCount).padStart(4, " ")}w${branchStr}`;
         const leftPlain = `${label}${badgeStr}  ${meta}  `;
         const previewBudget = Math.max(8, innerWidth - leftPlain.length - 1);
         const preview = truncateToWidth(day.preview, previewBudget, "…");
@@ -194,15 +195,15 @@ export class ResumeOverlay implements Component, Focusable {
       }
 
       if (this.filteredDays.length > this.maxVisible) {
-        body.push(
-          theme.muted(
-            `Showing ${this.scrollOffset + 1}-${Math.min(this.scrollOffset + this.maxVisible, this.filteredDays.length)} of ${this.filteredDays.length}`,
-          ),
-        );
+        const end = Math.min(this.scrollOffset + this.maxVisible, this.filteredDays.length);
+        rangeInfo = `Showing ${this.scrollOffset + 1}-${end} of ${this.filteredDays.length}`;
       }
     }
 
-    const footerHint = theme.muted("↑/↓ select · Enter open day · Esc cancel");
-    return renderBoxFrame(title, body, width, footerHint);
+    const footer: BoxFooter = {
+      hint: "↑/↓ select | Enter open day | Esc cancel",
+      ...(rangeInfo ? { info: rangeInfo } : {}),
+    };
+    return renderBoxFrame(title, body, width, footer);
   }
 }

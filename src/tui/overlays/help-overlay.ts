@@ -25,6 +25,7 @@ const HELP_ROWS: readonly HelpRow[] = [
   { key: "/next", detail: "Next newer journal" },
   { key: "/today", detail: "Return to today" },
   { key: "/dir", detail: "Change the journal directory" },
+  { key: "/tutorial", detail: "Replay the first-run dialog", devOnly: true },
   { key: "/reload", detail: "Reload the latest build (Ctrl+R)", devOnly: true },
   { key: "/quit", detail: "Exit eko" },
 ];

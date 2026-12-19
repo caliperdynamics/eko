@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { ScrollView, stripTerminalSequences, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
+import { ScrollView, stripTerminalSequences, TuiAltScreen, visibleWidth, VStack } from "@earendil-works/pi-tui";
 import {
   loadConfig,
   migrateJournalDirectory,
@@ -20,8 +20,10 @@ import { FooterBar } from "../tui/footer.js";
 import { HeaderBar } from "../tui/header.js";
 import { DirOverlay } from "../tui/overlays/dir-overlay.js";
 import { HelpOverlay } from "../tui/overlays/help-overlay.js";
+import { TutorialOverlay } from "../tui/overlays/tutorial-overlay.js";
 import { ResumeOverlay } from "../tui/overlays/resume-overlay.js";
 import { TreeOverlay } from "../tui/overlays/tree-overlay.js";
+import { applyFieldScrim, caliper, muteFieldLine, setFieldScrim } from "../tui/theme.js";
 import {
   extractTags,
   formatLocalDate,
@@ -481,6 +483,18 @@ describe("TUI components & overlays", () => {
     const dir = makeTempDir("feed");
     try {
       const s = DaySession.openOrCreate(dir, "2026-12-17");
+      const emptyFeed = new JournalFeed(s, false, {
+        version: "0.1.0",
+        journalPathLabel: "~/Journal",
+        getViewportRows: () => 24,
+      });
+      const emptyPlain = emptyFeed.render(80).map((l) => stripTerminalSequences(l));
+      assert.ok(emptyPlain.some((l) => l.includes("v0.1.0") && l.includes("2026-12-17") && l.includes("~/Journal")));
+      assert.ok(emptyPlain.some((l) => l.includes("Write below and press Enter to log.")));
+      assert.ok(
+        !emptyPlain.some((l) => l.includes("A calm captain's log for interstitial journaling.")),
+      );
+      emptyFeed.dispose();
       s.appendEntry(
         "A longer thought that should soft-wrap naturally across the full width #focus\nSecond paragraph",
         new Date(2026, 11, 17, 21, 23, 0),
@@ -555,7 +569,8 @@ describe("TUI components & overlays", () => {
       const e1 = s.appendEntry("Root thought", new Date(2026, 11, 17, 10, 0, 0));
       s.appendEntry("Branch A", new Date(2026, 11, 17, 11, 0, 0));
       s.selectNode(e1.id);
-      s.appendEntry("Branch B", new Date(2026, 11, 17, 12, 0, 0));
+      const branchB = s.appendEntry("Branch B", new Date(2026, 11, 17, 12, 0, 0));
+      s.setLabel(branchB.id, "study_plan");
 
       let selectedFromTree: string | null | undefined;
       const treeOverlay = new TreeOverlay(s, {
@@ -570,6 +585,17 @@ describe("TUI components & overlays", () => {
       assert.ok(treeLines.some((l) => l.includes("Root thought")));
       assert.ok(treeLines.some((l) => l.includes("Branch A")));
       assert.ok(treeLines.some((l) => l.includes("Branch B")));
+      const rootAt = treeLines.findIndex((l) => l.includes("Root thought"));
+      const branchAAt = treeLines.findIndex((l) => l.includes("Branch A"));
+      const branchBAt = treeLines.findIndex((l) => l.includes("Branch B"));
+      assert.ok(
+        treeLines.slice(rootAt + 1, branchAAt).some((l) => /─{6,}/.test(l)),
+        "expected a rule between the trunk and the first branch",
+      );
+      assert.ok(
+        treeLines.slice(branchAAt + 1, branchBAt).some((l) => l.includes("study_plan") && l.includes("─")),
+        "expected the branch label on the rule above Branch B",
+      );
       // Live refresh picks up new entries while preserving highlight on previously selected id
       s.appendEntry("Branch B follow-up", new Date(2026, 11, 17, 12, 5, 0));
       treeOverlay.refresh();
@@ -577,6 +603,25 @@ describe("TUI components & overlays", () => {
       assert.ok(refreshedTreeLines.some((l) => l.includes("Branch B follow-up")));
       treeOverlay.handleInput("\r");
       assert.ok(selectedFromTree);
+
+      for (let i = 0; i < 16; i++) {
+        s.appendEntry(`Paged entry ${i}`, new Date(2026, 11, 17, 13, i, 0));
+      }
+      treeOverlay.refresh();
+      const pagedRaw = treeOverlay.render(70);
+      for (const line of pagedRaw) {
+        assert.ok(visibleWidth(line) <= 70, `tree line is ${visibleWidth(line)} cols`);
+      }
+      const paged = pagedRaw.map((l) => stripTerminalSequences(l));
+      const bottom = paged.at(-1) ?? "";
+      assert.match(bottom, /^└─+┘$/, "popup closes with a full bottom rule");
+      assert.ok(!bottom.includes("Enter"));
+      const dividerAt = paged.findIndex((l) => /^├─+┤$/.test(l));
+      assert.ok(dividerAt > 1, "expected a rule between the list and the footer");
+      const footerLines = paged.slice(dividerAt + 1, -1);
+      assert.ok(footerLines.some((l) => l.includes("Enter switch") && l.includes("Esc close")));
+      assert.ok(footerLines.some((l) => /Showing \d+-\d+ of \d+/.test(l)));
+      assert.ok(paged.slice(0, dividerAt).some((l) => l.includes("Paged entry")));
 
       const summaries = listDaySummaries(dir);
       let resumedDate: string | undefined;
@@ -618,6 +663,9 @@ describe("TUI components & overlays", () => {
       const help = new HelpOverlay({ version: "0.1.0", onClose: () => {} });
       const helpLines = help.render(70).map((l) => stripTerminalSequences(l));
       assert.ok(helpLines.some((l) => l.includes("HELP")));
+      assert.match(helpLines.at(-1) ?? "", /^└─+┘$/);
+      assert.ok(helpLines.at(-2)?.includes("Esc close"));
+      assert.ok(helpLines.some((l) => /^├─+┤$/.test(l)));
       assert.ok(helpLines.some((l) => l.includes("v0.1.0")));
       assert.ok(helpLines.some((l) => l.includes("/tree")));
       assert.ok(helpLines.some((l) => l.includes("/help")));
@@ -625,6 +673,8 @@ describe("TUI components & overlays", () => {
       const devHelp = new HelpOverlay({ version: "v0.1.0", devMode: true, onClose: () => {} });
       const devHelpLines = devHelp.render(70).map((l) => stripTerminalSequences(l));
       assert.ok(devHelpLines.some((l) => l.includes("/reload")));
+      assert.ok(devHelpLines.some((l) => l.includes("/tutorial")));
+      assert.ok(!helpLines.some((l) => l.includes("/tutorial")));
       let helpClosed = false;
       const closable = new HelpOverlay({
         version: "0.1.0",
@@ -696,6 +746,124 @@ describe("TUI components & overlays", () => {
 
       s.dispose();
     } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("dims the journal behind a popup and leaves the window at full ink", () => {
+    const paper = caliper.paper("EKO");
+    const mutedPaper = muteFieldLine(paper);
+    assert.equal(visibleWidth(mutedPaper), visibleWidth(paper));
+    assert.match(mutedPaper, /38;2;58;58;58/);
+    assert.doesNotMatch(mutedPaper, /38;2;244;244;244/);
+    assert.match(muteFieldLine(caliper.inkMute("x")), /38;2;33;33;33/);
+    assert.match(muteFieldLine(caliper.stamp(" PAST ")), /48;2;58;58;58/);
+    assert.match(muteFieldLine(caliper.stamp(" PAST ")), /38;2;4;4;4/);
+
+    const linked = `\x1b]8;;file:///tmp/day.jsonl\x07${caliper.paper("day")}\x1b]8;;\x07`;
+    const mutedLink = muteFieldLine(linked);
+    assert.ok(mutedLink.includes("file:///tmp/day.jsonl"));
+    assert.doesNotMatch(mutedLink, /38;2;244;244;244/);
+
+    const plain = muteFieldLine("hello");
+    assert.ok(plain.startsWith("\x1b[38;2;58;58;58m"));
+    assert.ok(plain.includes("hello"));
+    assert.equal(visibleWidth(plain), 5);
+
+    const image = "\x1b_Ga=T;\x1b\\";
+    assert.equal(muteFieldLine(image), image);
+    assert.equal(muteFieldLine(""), "");
+
+    const held = ["kept"];
+    assert.equal(applyFieldScrim(held), held);
+
+    const dir = makeTempDir("scrim");
+    try {
+      setFieldScrim(true);
+      assert.notEqual(applyFieldScrim(held), held);
+      const mutedHeld = applyFieldScrim(held);
+      assert.match(mutedHeld[0], /38;2;58;58;58/);
+      assert.ok(mutedHeld[0].includes("kept"));
+
+      const session = DaySession.openOrCreate(dir, "2026-12-17");
+      session.appendEntry("behind the window", new Date(2026, 11, 17, 21, 23, 0));
+      const feed = new JournalFeed(session, false);
+      const feedLines = feed.render(60);
+      const prose = feedLines.find((line) => line.includes("behind the window"));
+      assert.ok(prose, "expected the entry text to survive the scrim");
+      assert.match(prose, /38;2;54;54;54/);
+      assert.doesNotMatch(prose, /38;2;228;228;228/);
+      setFieldScrim(false);
+      const restored = feed.render(60);
+      assert.ok(restored.some((line) => line.includes("38;2;228;228;228")));
+
+      const fakeTui = {
+        terminal: { rows: 24, columns: 80 },
+        requestRender() {},
+      } as unknown as import("@earendil-works/pi-tui").TUI;
+      const editor = new JournalEditor(fakeTui, []);
+      editor.setText("visible draft");
+      setFieldScrim(true);
+      const draftLine = editor.render(70).find((line) => line.includes("visible draft"));
+      assert.ok(draftLine, "expected the draft to stay readable");
+      assert.match(draftLine, /38;2;58;58;58/);
+      assert.doesNotMatch(draftLine, /38;2;244;244;244/);
+      setFieldScrim(false);
+
+      const fakeScreenTerm = {
+        columns: 80,
+        rows: 24,
+        kittyProtocolActive: false,
+        start() {},
+        stop() {},
+        async drainInput() {},
+        write() {},
+        moveBy() {},
+        hideCursor() {},
+        showCursor() {},
+        clearLine() {},
+        clearFromCursor() {},
+        clearScreen() {},
+        setTitle() {},
+        setProgress() {},
+        setProgramStatus() {},
+      };
+      const altTui = new TuiAltScreen(fakeScreenTerm, true);
+      const header = new HeaderBar(session, "2026-12-17", false);
+      const scroll = new ScrollView(new JournalFeed(session, false), { follow: "end", primary: true });
+      const footer = new FooterBar(dir, false);
+      altTui.setLayoutRoot(
+        new VStack([
+          { component: header, shrink: 0 },
+          { component: scroll, grow: 1, shrink: 1, minSize: 1 },
+          { component: footer, shrink: 0 },
+        ]),
+      );
+      altTui.start();
+      altTui.renderNow(true);
+      const open = altTui.getScreenLines();
+      assert.ok(open[0].includes("38;2;244;244;244"), "header is full paper before a popup");
+
+      setFieldScrim(true);
+      altTui.showOverlay(new HelpOverlay({ version: "0.1.0", onClose() {} }), {
+        width: 40,
+        anchor: "center",
+      });
+      altTui.renderNow(true);
+      const covered = altTui.getScreenLines();
+      assert.ok(covered[0].includes("EKO"));
+      assert.match(covered[0], /38;2;58;58;58/);
+      assert.doesNotMatch(covered[0], /38;2;244;244;244/);
+      assert.ok(
+        covered.some((line) => line.includes("38;2;244;244;244") && line.includes("38;2;58;58;58")),
+        "expected the bright window framed by the dimmed journal",
+      );
+      const helpPlain = covered.map((line) => stripTerminalSequences(line));
+      assert.ok(helpPlain.some((line) => line.includes("HELP")));
+      altTui.stop();
+      session.dispose();
+    } finally {
+      setFieldScrim(false);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -848,6 +1016,39 @@ describe("TUI components & overlays", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("walks the first-run tutorial and can skip before any journal exists", () => {
+    let done = 0;
+    const tutorial = new TutorialOverlay({
+      onDone: () => {
+        done += 1;
+      },
+    });
+    const intro = tutorial.render(70).map((l) => stripTerminalSequences(l));
+    assert.ok(intro.some((l) => l.includes("interstitial journal")));
+    assert.ok(intro.some((l) => l.includes("EKO")));
+
+    tutorial.handleInput("\r");
+    const folder = tutorial.render(70).map((l) => stripTerminalSequences(l));
+    assert.ok(folder.some((l) => l.includes("folder you choose")));
+
+    tutorial.handleInput("\r");
+    tutorial.handleInput("\r");
+    const needsLine = tutorial.render(70).map((l) => stripTerminalSequences(l));
+    assert.ok(needsLine.some((l) => l.includes("Type a line")));
+
+    tutorial.handleInput("thinking about the day");
+    tutorial.handleInput("\r");
+    const stamped = tutorial.render(70).map((l) => stripTerminalSequences(l));
+    assert.ok(stamped.some((l) => l.includes("PREVIEW")));
+    assert.ok(stamped.some((l) => /\d{2}:\d{2}/.test(l)));
+    assert.ok(stamped.some((l) => l.includes("thinking about the day")));
+    assert.ok(stamped.some((l) => l.includes("not saved yet")));
+    assert.equal(done, 0);
+
+    tutorial.handleInput("\x1b");
+    assert.equal(done, 1);
   });
 });
 

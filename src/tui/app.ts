@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import {
+  type Component,
   Key,
   matchesKey,
   type OverlayHandle,
+  type OverlayOptions,
   ProcessTerminal,
   ScrollView,
   type SlashCommand,
@@ -29,9 +31,10 @@ import { FooterBar, type StatusNotice } from "./footer.js";
 import { HeaderBar } from "./header.js";
 import { DirOverlay } from "./overlays/dir-overlay.js";
 import { HelpOverlay } from "./overlays/help-overlay.js";
+import { TutorialOverlay } from "./overlays/tutorial-overlay.js";
 import { ResumeOverlay } from "./overlays/resume-overlay.js";
 import { TreeOverlay } from "./overlays/tree-overlay.js";
-import { caliper } from "./theme.js";
+import { caliper, fieldChrome, paintField, setFieldScrim } from "./theme.js";
 
 export const EXIT_CODE_RELOAD = 75;
 
@@ -61,6 +64,7 @@ const BASE_SLASH_COMMANDS: SlashCommand[] = [
 
 const DEV_SLASH_COMMANDS: SlashCommand[] = [
   ...BASE_SLASH_COMMANDS.slice(0, -1),
+  { name: "tutorial", description: "Replay the first-run tutorial (dev only)" },
   { name: "reload", description: "Reload eko in-place with latest build (dev only)" },
   BASE_SLASH_COMMANDS[BASE_SLASH_COMMANDS.length - 1],
 ];
@@ -99,7 +103,7 @@ export class EkoApp {
       mouse: true,
       wheelScrollLines: "auto",
       copyOnSelect: true,
-      scrollToEndIndicator: () => caliper.stamp(" ↓ latest "),
+      scrollToEndIndicator: () => paintField(caliper.stamp(" ↓ latest ")),
     });
   }
 
@@ -110,7 +114,7 @@ export class EkoApp {
 
     const existingConfig = loadConfig();
     if (!existingConfig) {
-      this.showFirstRunSetup();
+      this.showTutorial();
     } else {
       this.initializeWorkspace(existingConfig.journalDir);
     }
@@ -123,8 +127,8 @@ export class EkoApp {
       follow: "end",
       primary: true,
       scrollbar: "auto",
-      scrollbarTrackStyle: caliper.hairline,
-      scrollbarThumbStyle: caliper.inkMute,
+      scrollbarTrackStyle: fieldChrome(caliper.hairline),
+      scrollbarThumbStyle: fieldChrome(caliper.inkMute),
     });
     const layout = new VStack([
       { component: this.header, shrink: 0 },
@@ -135,6 +139,29 @@ export class EkoApp {
     this.tui.clear();
     this.tui.setLayoutRoot(layout);
     this.tui.setFocus(this.editor);
+    this.tui.requestRender(true);
+  }
+
+  private showTutorial(replay = false): void {
+    this.closeOverlay();
+    if (replay) this.clearWorkspaceBackground();
+    const overlay = new TutorialOverlay({
+      replay,
+      onDone: () => {
+        this.closeOverlay();
+        if (replay) this.mountWorkspaceComponents();
+        else this.showFirstRunSetup();
+        this.tui.requestRender(true);
+      },
+      onCleanupImage: (seq) => {
+        if (process.stdout.writable) process.stdout.write(seq);
+      },
+    });
+    this.activeOverlay = this.openModal(overlay, {
+      width: this.popupWidth(),
+      maxHeight: "90%",
+      anchor: "center",
+    });
     this.tui.requestRender(true);
   }
 
@@ -160,7 +187,7 @@ export class EkoApp {
       },
     });
 
-    this.activeOverlay = this.tui.showOverlay(setupOverlay, {
+    this.activeOverlay = this.openModal(setupOverlay, {
       width: this.popupWidth(),
       anchor: "center",
     });
@@ -439,6 +466,14 @@ export class EkoApp {
       case "help":
         this.openHelpOverlay();
         break;
+      case "tutorial":
+        if (this.devMode) {
+          this.showTutorial(true);
+        } else {
+          this.showNotice("/tutorial is only available in dev mode (run: eko --dev)", "warn");
+          this.tui.requestRender();
+        }
+        break;
       case "reload":
         if (this.devMode) {
           this.triggerDevReload();
@@ -463,7 +498,7 @@ export class EkoApp {
     if (!this.session) return;
     this.closeOverlay();
 
-    const maxVisible = Math.max(6, Math.floor(this.terminal.rows * 0.55));
+    const maxVisible = Math.max(6, Math.floor(this.terminal.rows * 0.55) - 2);
     const overlay = new TreeOverlay(
       this.session,
       {
@@ -542,7 +577,7 @@ export class EkoApp {
     );
 
     this.activeTreeOverlay = overlay;
-    this.activeOverlay = this.tui.showOverlay(overlay, {
+    this.activeOverlay = this.openModal(overlay, {
       width: this.popupWidth(),
       maxHeight: "80%",
       anchor: "center",
@@ -555,7 +590,7 @@ export class EkoApp {
     this.closeOverlay();
 
     const summaries = listDaySummaries(this.journalDir);
-    const maxVisible = Math.max(6, Math.floor(this.terminal.rows * 0.5));
+    const maxVisible = Math.max(5, Math.floor(this.terminal.rows * 0.5) - 2);
     const overlay = new ResumeOverlay(
       summaries,
       this.session.date,
@@ -582,7 +617,7 @@ export class EkoApp {
       maxVisible,
     );
 
-    this.activeOverlay = this.tui.showOverlay(overlay, {
+    this.activeOverlay = this.openModal(overlay, {
       width: this.popupWidth(),
       maxHeight: "80%",
       anchor: "center",
@@ -612,7 +647,7 @@ export class EkoApp {
       },
     });
 
-    this.activeOverlay = this.tui.showOverlay(overlay, {
+    this.activeOverlay = this.openModal(overlay, {
       width: this.popupWidth(),
       anchor: "center",
     });
@@ -735,6 +770,16 @@ export class EkoApp {
     this.attachSessionWatcher();
   }
 
+  private clearWorkspaceBackground(): void {
+    this.feed?.dispose();
+    const rows = Math.max(1, this.terminal.rows || process.stdout.rows || 24);
+    const blank: Component = {
+      invalidate() {},
+      render: () => Array.from({ length: rows }, () => ""),
+    };
+    this.tui.setLayoutRoot(blank);
+  }
+
   private popupWidth(): number {
     const columns = this.terminal.columns || process.stdout.columns || 80;
     return readingPopupWidth(columns);
@@ -754,7 +799,7 @@ export class EkoApp {
         this.tui.requestRender();
       },
     });
-    this.activeOverlay = this.tui.showOverlay(overlay, {
+    this.activeOverlay = this.openModal(overlay, {
       width: this.popupWidth(),
       maxHeight: "80%",
       anchor: "center",
@@ -773,12 +818,19 @@ export class EkoApp {
     this.feed.markDirty();
   }
 
+  private openModal(component: Component, options: OverlayOptions): OverlayHandle {
+    const handle = this.tui.showOverlay(component, options);
+    setFieldScrim(true);
+    return handle;
+  }
+
   private closeOverlay(): void {
     this.activeTreeOverlay = null;
     if (this.activeOverlay) {
       this.activeOverlay.hide();
       this.activeOverlay = null;
     }
+    setFieldScrim(this.tui.hasOverlay());
     if (this.editor) {
       this.tui.setFocus(this.editor);
     }

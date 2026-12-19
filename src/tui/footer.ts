@@ -1,6 +1,6 @@
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { shortenHomePath } from "../config.js";
-import { caliper, theme } from "./theme.js";
+import { applyFieldScrim, caliper, theme } from "./theme.js";
 
 export interface StatusNotice {
   text: string;
@@ -48,9 +48,9 @@ export class FooterBar implements Component {
     const rightW = visibleWidth(right);
 
     if (leftW + rightW + 2 <= width) {
-      return [left + " ".repeat(width - leftW - rightW) + right];
+      return applyFieldScrim([left + " ".repeat(width - leftW - rightW) + right]);
     }
-    return [truncateToWidth(left, width)];
+    return applyFieldScrim([truncateToWidth(left, width)]);
   }
 }
 

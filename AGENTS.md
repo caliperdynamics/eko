@@ -25,7 +25,7 @@ In `eko --dev`, a supervisor loop restarts the child cleanly on exit code `75` (
 
 ## Core Principles
 
-1. **Gets out of your way:** Open straight into today's prompt — no startup splash blocking input, no sidebars, no dashboards, no streaks, no guided prompts. `Ctrl+C` never quits (it cancels revision or clears the current draft); `/quit` exits.
+1. **Gets out of your way:** Open straight into today's prompt — no startup splash blocking input, no sidebars, no dashboards, no streaks, no guided prompts. The only exception is the first launch, before a journal folder exists: a skippable logo dialog, then the directory prompt. `Ctrl+C` never quits (it cancels revision or clears the current draft); `/quit` exits.
 2. **Invisible local logistics:** Silently auto-create daily `YYYY-MM-DD.jsonl` files, enforce strict `00:00` local rollover, record ISO-8601 + UTC offset timestamps, extract `#tags`, maintain lossless tree history, and preserve cross-midnight continuity.
 3. **File over app:** Journals are plain UTF-8 `YYYY-MM-DD.jsonl` files in a user-chosen directory (`~/.config/eko/config.json`). Any app or agent can open and edit them directly.
 
@@ -39,8 +39,9 @@ All colors live in `src/tui/theme.ts` (derived from `caliper_web/DESIGN.md`). Do
 - **Tokens:** `#f4f4f4` (`paper`), `#e4e4e4` (`inkSoft`), `#bdbdbd` (`linkGray`), `#8a8a8a` (`inkMute`), `#4a4a4a` (`plateBarFg` / `plateBar`), `#3a3a3a` (`hairline`), `#111111` (text on inverted fills).
 - **Hard rules:** Square corners only (`┌─ ┐ └─ ┘`, never rounded). No accent colors (including no orange/cyan/green in the default theme), no gradients, no glow, no soft shadows.
 - **Selection & stamps:** Active selected rows (`/tree`, `/archive`, `/` autocomplete) and `PAST` / `REVISING` badges use `#f4f4f4` fill with `#111111` ink (no weight change on selected rows).
-- **Overlays (`src/tui/overlays/box-frame.ts`):** Caliper window style — `#f4f4f4` square outer frame + solid `#4a4a4a` title bar with uppercase title text. Popup width is the reading measure plus 10 columns, clamped to the terminal.
-- **Feed (`src/tui/feed.ts`):** 92-char `MAX_READING_MEASURE`, centered on wide terminals (equal gutters via `LEFT_PAD_RATIO` 0.5). `HH:MM` header line above prose, one blank line between entries, `#tags` and links underlined in `#bdbdbd`. Header, footer, and the prompt box stay full width.
+- **Tree branches (`/tree`):** A straight chain stays flat. A real fork (`├` / `└`) is preceded by an `#8a8a8a` rule. When that subtree has a single label, the name sits on the rule. Entries on the active branch stay bright. Entries off it are `#8a8a8a`.
+- **Overlays (`src/tui/overlays/box-frame.ts`):** Caliper window style — `#f4f4f4` square outer frame, closed on every side, plus a solid `#4a4a4a` title bar with uppercase title text. Commands and status (such as `Showing 46-74 of 94`) sit in a matching `#4a4a4a` footer bar above the bottom rule. The list area is a solid black panel. Popup width is the reading measure plus 10 columns, clamped to the terminal. While a popup is open, the journal behind it is drawn at 58/244 of its truecolor values, so paper `#f4f4f4` falls to hairline `#3a3a3a` and the window stays the brightest surface. Overlay frames are left at full ink.
+- **Feed (`src/tui/feed.ts`):** 92-char `MAX_READING_MEASURE`, centered on wide terminals (equal gutters via `LEFT_PAD_RATIO` 0.5). `HH:MM` header line above prose, one blank line between entries, `#tags` and links underlined in `#bdbdbd`. An empty today shows the Eko logo, then a muted line with the version, the date, and the journal path, then "Write below and press Enter to log." Header, footer, and the prompt box stay full width.
 - **Editor (`src/tui/editor.ts`):** Square bordered box (`┌─ HH:MM ─┐`, `│  > ...  │`, `└─┘`) with 1 blank inner row top/bottom and 2-space inner horizontal padding. The box stays full width. Uses `SlashCommandAutocompleteProvider` (deliberately no `@` or `#` filesystem autocomplete). Past days replace the time tag with `READ ONLY · YYYY-MM-DD` and draw the whole box in `#8a8a8a` so the prompt looks inactive.
 
 ---
@@ -70,7 +71,8 @@ src/
 │       ├── box-frame.ts      # Shared Caliper window frame helper
 │       ├── tree-overlay.ts   # /tree navigator (switch, revise, label, delete, filter, refresh)
 │       ├── resume-overlay.ts # /archive day picker (fuzzy filter, newest-first)
-│       └── dir-overlay.ts    # First-run journalDir setup & /dir migration modal
+│       ├── dir-overlay.ts    # First-run journalDir setup & /dir migration modal
+│       └── tutorial-overlay.ts # First-run logo dialog before the directory prompt
 └── test/
     └── eko.test.ts           # Unit, TUI render, watcher/sync, and CLI end-to-end tests
 ```
@@ -100,4 +102,5 @@ src/
 
 - Always isolate tests with temp directories and `EKO_CONFIG_PATH` — never read or modify the user's real `~/.config/eko/config.json` or `journalDir`.
 - Run `npm run build && npm test` after making changes.
-- Check `TODO.md` before introducing parked features (semantic database, hybrid branch view, switchable themes, optional splash screen, multi-year browsing).
+- Check `TODO.md` before introducing parked features (semantic database, switchable themes, optional splash screen, multi-year browsing).
+- The hybrid chronological full-day view was rejected. The feed stays the active branch, and `/tree` stays the structural map. Do not interleave branches into clock order.

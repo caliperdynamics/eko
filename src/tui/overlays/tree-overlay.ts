@@ -12,7 +12,7 @@ import type { DaySession } from "../../store/day-session.js";
 import type { FlatTreeRow } from "../../store/types.js";
 import { formatDayLabel, formatTimeHHMM } from "../../utils/time.js";
 import { theme } from "../theme.js";
-import { renderBoxFrame } from "./box-frame.js";
+import { type BoxFooter, renderBoxFrame } from "./box-frame.js";
 
 export interface TreeOverlayCallbacks {
   onSelectNode: (nodeId: string) => void;
@@ -163,13 +163,69 @@ export class TreeOverlay implements Component, Focusable {
   }
 
   private ensureVisible(): void {
+    if (this.visibleRows.length === 0) {
+      this.scrollOffset = 0;
+      return;
+    }
+    this.selectedIndex = Math.max(0, Math.min(this.visibleRows.length - 1, this.selectedIndex));
     if (this.selectedIndex < this.scrollOffset) {
       this.scrollOffset = this.selectedIndex;
-    } else if (this.selectedIndex >= this.scrollOffset + this.maxVisible) {
-      this.scrollOffset = this.selectedIndex - this.maxVisible + 1;
     }
-    const maxOffset = Math.max(0, this.visibleRows.length - this.maxVisible);
-    this.scrollOffset = Math.max(0, Math.min(this.scrollOffset, maxOffset));
+    while (
+      this.scrollOffset < this.selectedIndex &&
+      this.visualCost(this.scrollOffset, this.selectedIndex) > this.maxVisible
+    ) {
+      this.scrollOffset += 1;
+    }
+  }
+
+  /** A `├`/`└` row is a real fork. Flat single-child chains have no connector. */
+  private startsBranch(row: FlatTreeRow): boolean {
+    return row.prefix.includes("├") || row.prefix.includes("└");
+  }
+
+  private ruleBefore(index: number): boolean {
+    if (this.filterQuery.length > 0 || index <= 0) return false;
+    const row = this.visibleRows[index];
+    return row ? this.startsBranch(row) : false;
+  }
+
+  private rowCost(index: number): number {
+    return (this.ruleBefore(index) ? 1 : 0) + 1;
+  }
+
+  private visualCost(from: number, to: number): number {
+    let rows = 0;
+    for (let i = from; i <= to && i < this.visibleRows.length; i++) rows += this.rowCost(i);
+    return rows;
+  }
+
+  /**
+   * Name a forked subtree only when it has a single label, so the rule
+   * points at one thread. The fork row's own label wins.
+   */
+  private branchCaption(index: number): string | undefined {
+    const start = this.visibleRows[index];
+    if (!start) return undefined;
+    if (start.node.label) return start.node.label;
+    let found: string | undefined;
+    for (let i = index + 1; i < this.visibleRows.length; i++) {
+      if (this.visibleRows[i].depth <= start.depth) break;
+      const label = this.visibleRows[i].node.label;
+      if (!label) continue;
+      if (found) return undefined;
+      found = label;
+    }
+    return found;
+  }
+
+  private branchRule(innerWidth: number, label?: string): string {
+    if (!label) return theme.muted("─".repeat(innerWidth));
+    const name = truncateToWidth(label, Math.max(1, innerWidth - 4), "…");
+    const title = ` ${name} `;
+    const spare = Math.max(0, innerWidth - visibleWidth(title));
+    const left = Math.min(2, spare);
+    return theme.muted("─".repeat(left)) + theme.label(title) + theme.muted("─".repeat(spare - left));
   }
 
   invalidate(): void {
@@ -309,9 +365,10 @@ export class TreeOverlay implements Component, Focusable {
     const totalEntries = this.session.tree.getEntryCount();
     const branches = this.session.tree.getBranchCount();
 
-    const title = `TREE · ${formatDayLabel(this.session.date)} (${totalEntries} entries, ${branches} ${branches === 1 ? "branch" : "branches"})`;
+    const title = `TREE | ${formatDayLabel(this.session.date)} (${totalEntries} entries, ${branches} ${branches === 1 ? "branch" : "branches"})`;
 
     const body: string[] = [];
+    let rangeInfo: string | undefined;
 
     if (this.subMode === "filter" || this.filterQuery.length > 0) {
       if (this.subMode === "filter") {
@@ -331,10 +388,21 @@ export class TreeOverlay implements Component, Focusable {
         ),
       );
     } else {
-      const slice = this.visibleRows.slice(this.scrollOffset, this.scrollOffset + this.maxVisible);
-      for (let i = 0; i < slice.length; i++) {
-        const row = slice[i];
-        const actualIdx = this.scrollOffset + i;
+      const drawn: number[] = [];
+      let used = 0;
+      for (let actualIdx = this.scrollOffset; actualIdx < this.visibleRows.length; actualIdx++) {
+        const cost = this.rowCost(actualIdx);
+        if (drawn.length > 0 && used + cost > this.maxVisible) break;
+        used += cost;
+        drawn.push(actualIdx);
+        if (used >= this.maxVisible) break;
+      }
+
+      for (const actualIdx of drawn) {
+        const row = this.visibleRows[actualIdx];
+        if (this.ruleBefore(actualIdx)) {
+          body.push(this.branchRule(innerWidth, this.branchCaption(actualIdx)));
+        }
         const isSelected = actualIdx === this.selectedIndex;
 
         const marker = row.isActiveLeaf ? "●" : row.isOnActiveBranch ? "•" : "◦";
@@ -367,7 +435,12 @@ export class TreeOverlay implements Component, Focusable {
             : row.isOnActiveBranch
               ? theme.success(marker)
               : theme.muted(marker);
-          const textStyled = row.isOnActiveBranch ? snippet : theme.muted(snippet);
+          const textStyled = row.isOnActiveBranch ? theme.body(snippet) : theme.muted(snippet);
+          const labelStyled = labelPart
+            ? row.isOnActiveBranch
+              ? theme.label(labelPart)
+              : theme.muted(labelPart)
+            : "";
           const styledLine =
             theme.muted(row.prefix) +
             markerStyled +
@@ -375,18 +448,20 @@ export class TreeOverlay implements Component, Focusable {
             theme.timestamp(`[${hhmm}]`) +
             " " +
             textStyled +
-            (labelPart ? theme.label(labelPart) : "") +
+            labelStyled +
             (revisePart ? theme.revised(revisePart) : "");
           body.push(styledLine);
         }
       }
 
-      if (this.visibleRows.length > this.maxVisible) {
-        body.push(
-          theme.muted(
-            `Showing ${this.scrollOffset + 1}-${Math.min(this.scrollOffset + this.maxVisible, this.visibleRows.length)} of ${this.visibleRows.length}`,
-          ),
-        );
+      const firstDrawn = drawn[0];
+      const lastDrawn = drawn[drawn.length - 1];
+      if (
+        firstDrawn !== undefined &&
+        lastDrawn !== undefined &&
+        (firstDrawn > 0 || lastDrawn < this.visibleRows.length - 1)
+      ) {
+        rangeInfo = `Showing ${firstDrawn + 1}-${lastDrawn + 1} of ${this.visibleRows.length}`;
       }
     }
 
@@ -403,17 +478,18 @@ export class TreeOverlay implements Component, Focusable {
       if (snippet) body.push(truncateToWidth(snippet, innerWidth, "…"));
     }
 
-    const footerHint =
+    const hint =
       this.subMode === "delete"
-        ? theme.muted("Enter delete · Esc cancel")
+        ? "Enter delete | Esc cancel"
         : this.subMode === "label"
-          ? theme.muted("Enter save label · Esc cancel")
+          ? "Enter save label | Esc cancel"
           : this.subMode === "filter"
-            ? theme.muted("Type to filter · Enter browse · Esc clear")
+            ? "Type to filter | Enter browse | Esc clear"
             : this.readOnly
-              ? theme.muted("Enter view · / filter · Esc close · read-only")
-              : theme.muted("Enter switch · e edit · l label · d delete · / filter · Esc close");
+              ? "Enter view | / filter | Esc close | read-only"
+              : "Enter switch | e edit | l label | d delete | / filter | Esc close";
+    const footer: BoxFooter = { hint, ...(rangeInfo ? { info: rangeInfo } : {}) };
 
-    return renderBoxFrame(title, body, width, footerHint);
+    return renderBoxFrame(title, body, width, footer);
   }
 }
