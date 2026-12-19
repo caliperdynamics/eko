@@ -135,11 +135,13 @@ or run `sudo npm install -g .` (works, but a user prefix avoids touching system 
 
 - `Enter` — log an entry on today (with a 24-hour `HH:MM` timestamp). Past days are read-only.
 - `Shift+Enter` — insert newline inside an entry
-- `/tree` (`Ctrl+T`) — Pi-style tree navigator: switch branch (`Enter`), edit in place with history (`e`), bookmark label (`l`), start new root branch (`n`), filter (`/`)
+- `/tree` (`Ctrl+T`) — Pi-style tree navigator: switch branch (`Enter`), edit in place with history (`e`), bookmark label (`l`), delete (`d`, then Enter), filter (`/`). On a past day, `Enter` only views a branch.
 - `/archive` (`Ctrl+O`, alias `/open`) — open the archive of past journals (drops current day from memory)
 - `/prev` (alias `/back`) — jump to the linked previous journal (or prior day)
+- `/next` — jump to the next newer journal
 - `/today` — jump back to today’s journal
 - `/dir` — change journal directory and migrate all daily journals
+- `/help` — show commands and the current version
 - `/quit` — exit cleanly (`Ctrl+C` clears the current input without quitting)
 
 ## Agent CLI

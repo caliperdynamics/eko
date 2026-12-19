@@ -15,9 +15,10 @@ import { theme } from "../theme.js";
 import { renderBoxFrame } from "./box-frame.js";
 
 export interface TreeOverlayCallbacks {
-  onSelectNode: (nodeId: string | null) => void;
+  onSelectNode: (nodeId: string) => void;
   onEditNode: (nodeId: string) => void;
   onSetLabel: (nodeId: string, label: string) => void;
+  onDeleteNode?: (nodeId: string) => void;
   onClose: () => void;
   onWriteBlocked?: () => void;
 }
@@ -26,7 +27,7 @@ export interface TreeOverlayOptions {
   readOnly?: boolean;
 }
 
-type OverlaySubMode = "browse" | "filter" | "label";
+type OverlaySubMode = "browse" | "filter" | "label" | "delete";
 
 export class TreeOverlay implements Component, Focusable {
   focused = false;
@@ -47,6 +48,7 @@ export class TreeOverlay implements Component, Focusable {
   private readonly filterInput: Input;
   private readonly labelInput: Input;
   private labelTargetId: string | null = null;
+  private deleteTargetId: string | null = null;
 
   constructor(
     session: DaySession,
@@ -115,6 +117,14 @@ export class TreeOverlay implements Component, Focusable {
       this.subMode = "browse";
       this.syncChildFocus();
     }
+    if (
+      this.subMode === "delete" &&
+      this.deleteTargetId &&
+      !this.session.tree.getNode(this.deleteTargetId)
+    ) {
+      this.deleteTargetId = null;
+      this.subMode = "browse";
+    }
     this.reloadRows(selectedId);
   }
 
@@ -169,6 +179,22 @@ export class TreeOverlay implements Component, Focusable {
 
   handleInput(data: string): void {
     this.syncChildFocus();
+
+    if (this.subMode === "delete") {
+      if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
+        this.deleteTargetId = null;
+        this.subMode = "browse";
+        return;
+      }
+      if (matchesKey(data, Key.enter) && this.deleteTargetId) {
+        const targetId = this.deleteTargetId;
+        this.deleteTargetId = null;
+        this.subMode = "browse";
+        this.callbacks.onDeleteNode?.(targetId);
+        this.reloadRows(this.session.tree.activeLeafId);
+      }
+      return;
+    }
 
     if (this.subMode === "label") {
       this.labelInput.handleInput(data);
@@ -248,13 +274,16 @@ export class TreeOverlay implements Component, Focusable {
       }
       return;
     }
-    if (data === "n") {
+    if (data === "d") {
       if (this.readOnly) {
         this.callbacks.onWriteBlocked?.();
         return;
       }
-      // Start a brand-new root branch (parentId = null)
-      this.callbacks.onSelectNode(null);
+      const row = this.getSelectedRow();
+      if (row) {
+        this.deleteTargetId = row.node.entry.id;
+        this.subMode = "delete";
+      }
       return;
     }
     if (data === "/") {
@@ -366,14 +395,24 @@ export class TreeOverlay implements Component, Focusable {
       body.push(...this.labelInput.render(innerWidth));
     }
 
+    if (this.subMode === "delete" && this.deleteTargetId) {
+      const node = this.session.tree.getNode(this.deleteTargetId);
+      const snippet = node?.entry.text.split("\n")[0]?.trim() ?? "";
+      body.push(theme.border("─".repeat(innerWidth)));
+      body.push(theme.muted("Delete this entry?"));
+      if (snippet) body.push(truncateToWidth(snippet, innerWidth, "…"));
+    }
+
     const footerHint =
-      this.subMode === "label"
-        ? theme.muted("Enter save label · Esc cancel")
-        : this.subMode === "filter"
-          ? theme.muted("Type to filter · Enter browse · Esc clear")
-          : this.readOnly
-            ? theme.muted("Enter switch · / filter · Esc close · read-only")
-            : theme.muted("Enter switch · e edit · l label · n new root · / filter · Esc close");
+      this.subMode === "delete"
+        ? theme.muted("Enter delete · Esc cancel")
+        : this.subMode === "label"
+          ? theme.muted("Enter save label · Esc cancel")
+          : this.subMode === "filter"
+            ? theme.muted("Type to filter · Enter browse · Esc clear")
+            : this.readOnly
+              ? theme.muted("Enter view · / filter · Esc close · read-only")
+              : theme.muted("Enter switch · e edit · l label · d delete · / filter · Esc close");
 
     return renderBoxFrame(title, body, width, footerHint);
   }

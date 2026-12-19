@@ -384,6 +384,69 @@ export class DaySession {
   }
 
   /**
+   * Removes an entry from the daily file. Labels aimed at it are dropped.
+   * Its children are reattached to its parent. A cursor that pointed at it
+   * moves to that parent. The line is gone; this is not an edit with history.
+   */
+  deleteEntry(targetId: string): void {
+    this.assertActive();
+    this.reloadIfChanged();
+    const target = this.tree.getNode(targetId);
+    if (!target) {
+      throw new Error(`Entry not found: ${targetId}`);
+    }
+    const parentId = target.entry.parentId;
+
+    const raw = fs.readFileSync(this.filePath, "utf8");
+    const lines = raw.split(/\r?\n/);
+    let removed = false;
+    const nextLines: string[] = [];
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as JournalRecord;
+        if (parsed.type === "entry" && parsed.id === targetId) {
+          removed = true;
+          continue;
+        }
+        if (parsed.type === "label" && parsed.targetId === targetId) {
+          continue;
+        }
+        if (parsed.type === "entry" && parsed.parentId === targetId) {
+          nextLines.push(JSON.stringify({ ...parsed, parentId }));
+          continue;
+        }
+        if (parsed.type === "cursor" && parsed.leafId === targetId) {
+          nextLines.push(JSON.stringify({ ...parsed, leafId: parentId }));
+          continue;
+        }
+      } catch {
+        nextLines.push(line);
+        continue;
+      }
+      nextLines.push(line);
+    }
+
+    if (!removed) {
+      throw new Error(`Entry line not found on disk: ${targetId}`);
+    }
+
+    const tmpPath = `${this.filePath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, nextLines.join("\n") + "\n", "utf8");
+    fs.renameSync(tmpPath, this.filePath);
+
+    const reloaded = parseJournalLines(fs.readFileSync(this.filePath, "utf8"));
+    if (reloaded.header) this.header = reloaded.header;
+    this.tree.clear();
+    for (const record of reloaded.records) {
+      this.tree.applyRecord(record);
+    }
+    this.snapshotFileStat();
+  }
+
+  /**
    * Switch the active leaf pointer (e.g., via `/tree`), persisting a cursor event
    * so reopening the day resumes at the exact same branch.
    */
@@ -400,6 +463,19 @@ export class DaySession {
       ts: formatLocalIso(now),
     };
     this.appendRecord(record);
+  }
+
+  /**
+   * Show another branch in memory without writing a cursor line.
+   * Reopening the day returns to the last saved branch.
+   */
+  previewNode(leafId: string): void {
+    this.assertActive();
+    this.reloadIfChanged();
+    if (!this.tree.getNode(leafId)) {
+      throw new Error(`Entry not found: ${leafId}`);
+    }
+    this.tree.activeLeafId = leafId;
   }
 
   /**

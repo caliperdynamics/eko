@@ -5,6 +5,10 @@
 
 Ideas parked for post-v1 iterations:
 
+## Before launch
+- [ ] **Interactive `/tutorial`:** A short guided pass, opened only with `/tutorial`, that shows what an entry, a branch, and a past day are, then returns to today's prompt. No startup splash.
+- [ ] **README:** Rewrite the public README before calling this a launch. Version stays `0.1.0` until then.
+
 ## High Priority
 - [ ] **Semantic database:** Build a local derived semantic/vector index over all `YYYY-MM-DD.jsonl` files (keeping `.jsonl` as the single source of truth) so both you and LLM agents can retrieve entries by *concept/meaning* across years.
 - [ ] **Hybrid view toggle:** Optional chronological full-day view with threaded/indented branches alongside the default Pure Pi active-branch mode.
@@ -22,10 +26,4 @@ Ideas parked for post-v1 iterations:
 ## LLM Agent Integration
 - [ ] **In-TUI `/reflect`:** Delegate directly from inside `eko` to a configurable agent CLI (`pi`, `omp`, etc.) fed with `eko read` output.
 - [ ] **Agent skill file:** Ship a ready-to-install `eko` skill so coding/personal agents automatically know how to query and analyze your journals.
-- [x] **Past days are read-only:** Any day other than today refuses new entries, in-place edits, labels, and new roots. Slash commands and `/tree` branch switching still work. No config toggle.
-
-## Wide terminals
-- [ ] **Left-weighted entry column:** On a wide monitor, keep the 84-column measure but place it left of center: a minimum gutter of about 6 columns, then about a fifth of the spare width, so the prose eases inward without sitting in the middle. Header, footer, and the prompt stay full width. Parked after trying it — the in-between position felt neither left nor centered. The current layout centers the entries.
-
-## Watchlist / Areas to Keep an Eye On
-- [ ] **Raw JSONL `revises` & side-branch handling by LLM agents:** Revisions are currently append-only sibling nodes (`revises: <id>`). `eko read` already resolves only the active branch, and modern agents generally understand `revises` in raw `.jsonl`, but watch for any double-counting or confusion when agents read raw files directly. If needed later: drop an `AGENTS.md` hint in `journalDir`, make `e` rewrite in-place, or add a `/compact` command.
+- [x] **Past days are read-only:** Any day other than today refuses new entries, in-place edits, labels, and deletes. Slash commands and `/tree` branch viewing still work. No config toggle.

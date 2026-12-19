@@ -251,13 +251,15 @@ Usage:
   eko --help | --version
 
 In-TUI commands:
-  /tree    Navigate branches; on today, edit, label, or start a root (Ctrl+T)
+  /tree    Navigate branches; on today, edit, label, or delete (Ctrl+T)
   /archive Open archive of past journals (Ctrl+O, alias: /open)
   /prev    Jump to the linked previous journal (or prior day)
+  /next    Jump to the next newer journal
   /today   Return to today's journal
   /dir     Change journal directory and move all daily journals
+  /help    Show commands and the current version
   /reload  Reload latest build in-place (dev mode only, Ctrl+R)
   /quit    Exit eko
 
-Past days are read-only: no new entries, edits, or labels. /today writes again.`);
+Past days are read-only: no new entries, edits, labels, or saved branch switches. /today writes again.`);
 }

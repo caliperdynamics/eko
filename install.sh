@@ -12,6 +12,7 @@
 #   EKO_INSTALL_DIR     where the repo lives (default: ~/.eko)
 #   EKO_BIN_DIR         where the `eko` command is linked (default: ~/.local/bin)
 #   EKO_NODE_VERSION    Node.js version to fetch if none is new enough (default: v24.24.0)
+#   EKO_REF             git tag, branch, or commit to build (default: main)
 #
 set -eu
 
@@ -19,6 +20,7 @@ EKO_REPO="${EKO_REPO:-https://github.com/caliperdynamics/eko.git}"
 EKO_INSTALL_DIR="${EKO_INSTALL_DIR:-$HOME/.eko}"
 EKO_BIN_DIR="${EKO_BIN_DIR:-$HOME/.local/bin}"
 EKO_NODE_VERSION="${EKO_NODE_VERSION:-v24.24.0}"
+EKO_REF="${EKO_REF:-main}"
 NODE_MIN="22.19.0"   # @earendil-works/pi-tui requires >= 22.19.0
 
 say()  { printf '%s\n' "$*"; }
@@ -95,6 +97,10 @@ else
   mkdir -p "$EKO_INSTALL_DIR"
   git clone -- "$EKO_REPO" "$repo_dir" || die "git clone failed: $EKO_REPO"
 fi
+
+say "Checking out $EKO_REF ..."
+git -C "$repo_dir" fetch --tags origin || die "could not fetch tags from $EKO_REPO"
+git -C "$repo_dir" checkout --detach "$EKO_REF" || die "could not check out $EKO_REF"
 
 # Build and link the `eko` command.
 cd "$repo_dir"

@@ -14,6 +14,7 @@ import {
   getDefaultJournalDir,
   JOURNAL_FILENAME_RE,
   listJournalFiles,
+  neighborJournalDate,
   loadConfig,
   migrateJournalDirectory,
   saveConfig,
@@ -23,10 +24,11 @@ import { DaySession, listDaySummaries } from "../store/day-session.js";
 import type { ContinuedFromRef } from "../store/types.js";
 import { formatLocalDate, formatTimeHHMM, msUntilNextMidnight } from "../utils/time.js";
 import { JournalEditor, type ReviseState } from "./editor.js";
-import { JournalFeed } from "./feed.js";
+import { JournalFeed, popupWidth as readingPopupWidth } from "./feed.js";
 import { FooterBar, type StatusNotice } from "./footer.js";
 import { HeaderBar } from "./header.js";
 import { DirOverlay } from "./overlays/dir-overlay.js";
+import { HelpOverlay } from "./overlays/help-overlay.js";
 import { ResumeOverlay } from "./overlays/resume-overlay.js";
 import { TreeOverlay } from "./overlays/tree-overlay.js";
 import { caliper } from "./theme.js";
@@ -50,8 +52,10 @@ const BASE_SLASH_COMMANDS: SlashCommand[] = [
   { name: "archive", description: "Open archive of past journals" },
   { name: "open", description: "Alias for /archive" },
   { name: "prev", description: "Jump to the linked previous journal (or prior day)" },
+  { name: "next", description: "Jump to the next newer journal" },
   { name: "today", description: "Return to today's journal" },
   { name: "dir", description: "Change journal directory and move all daily journals" },
+  { name: "help", description: "Show commands and the current version" },
   { name: "quit", description: "Exit eko" },
 ];
 
@@ -157,8 +161,7 @@ export class EkoApp {
     });
 
     this.activeOverlay = this.tui.showOverlay(setupOverlay, {
-      width: "80%",
-      minWidth: 44,
+      width: this.popupWidth(),
       anchor: "center",
     });
     this.tui.requestRender(true);
@@ -420,6 +423,9 @@ export class EkoApp {
       case "back":
         this.jumpToPreviousJournal();
         break;
+      case "next":
+        this.jumpToNextJournal();
+        break;
       case "today":
         this.jumpToToday();
         break;
@@ -429,6 +435,9 @@ export class EkoApp {
         } else {
           this.openDirOverlay();
         }
+        break;
+      case "help":
+        this.openHelpOverlay();
         break;
       case "reload":
         if (this.devMode) {
@@ -460,8 +469,14 @@ export class EkoApp {
       {
         onSelectNode: (nodeId) => {
           if (!this.session) return;
-          if (nodeId === null && this.session.date !== this.todayDate) {
-            this.notifyReadOnly();
+          if (this.session.date !== this.todayDate) {
+            this.session.previewNode(nodeId);
+            this.closeOverlay();
+            this.tui.resetTextSelection();
+            this.refreshSessionViews();
+            this.scrollView?.scrollToEnd();
+            this.showNotice("Viewing branch", "info");
+            this.tui.requestRender(true);
             return;
           }
           this.session.selectNode(nodeId);
@@ -469,10 +484,7 @@ export class EkoApp {
           this.tui.resetTextSelection();
           this.refreshSessionViews();
           this.scrollView?.scrollToEnd();
-          this.showNotice(
-            nodeId ? "Switched active branch" : "Started new root branch",
-            "info",
-          );
+          this.showNotice("Switched active branch", "info");
           this.tui.requestRender(true);
         },
         onEditNode: (nodeId) => {
@@ -501,6 +513,24 @@ export class EkoApp {
           this.refreshSessionViews();
           this.tui.requestRender();
         },
+        onDeleteNode: (nodeId) => {
+          if (!this.session) return;
+          if (this.session.date !== this.todayDate) {
+            this.notifyReadOnly();
+            return;
+          }
+          const node = this.session.tree.getNode(nodeId);
+          const stamp = node ? formatTimeHHMM(node.entry.ts) : "";
+          try {
+            this.session.deleteEntry(nodeId);
+            this.refreshSessionViews();
+            this.activeTreeOverlay?.refresh();
+            this.showNotice(stamp ? `Deleted [${stamp}]` : "Deleted entry", "info");
+          } catch (err) {
+            this.showNotice(err instanceof Error ? err.message : String(err), "error");
+          }
+          this.tui.requestRender();
+        },
         onClose: () => {
           this.closeOverlay();
           this.tui.requestRender();
@@ -513,8 +543,7 @@ export class EkoApp {
 
     this.activeTreeOverlay = overlay;
     this.activeOverlay = this.tui.showOverlay(overlay, {
-      width: "90%",
-      minWidth: 50,
+      width: this.popupWidth(),
       maxHeight: "80%",
       anchor: "center",
     });
@@ -554,8 +583,7 @@ export class EkoApp {
     );
 
     this.activeOverlay = this.tui.showOverlay(overlay, {
-      width: "90%",
-      minWidth: 50,
+      width: this.popupWidth(),
       maxHeight: "80%",
       anchor: "center",
     });
@@ -585,8 +613,7 @@ export class EkoApp {
     });
 
     this.activeOverlay = this.tui.showOverlay(overlay, {
-      width: "80%",
-      minWidth: 46,
+      width: this.popupWidth(),
       anchor: "center",
     });
     this.tui.requestRender();
@@ -630,9 +657,9 @@ export class EkoApp {
     const dates = listJournalFiles(this.journalDir)
       .map((f) => f.match(JOURNAL_FILENAME_RE)?.[1])
       .filter((d): d is string => Boolean(d));
-    const prevDate = dates.find((d) => d < this.session!.date);
+    const prevDate = neighborJournalDate(dates, this.session.date, "older");
     if (!prevDate) {
-      this.showNotice("No earlier journal found", "info");
+      this.showNotice("This is the earliest journal", "info");
       this.tui.requestRender();
       return;
     }
@@ -640,6 +667,24 @@ export class EkoApp {
     this.todayDate = formatLocalDate();
     this.switchSession(prevDate, false);
     this.showNotice(`Opened journal ${prevDate}`, "info");
+    this.tui.requestRender(true);
+  }
+
+  private jumpToNextJournal(): void {
+    if (!this.journalDir || !this.session) return;
+    const dates = listJournalFiles(this.journalDir)
+      .map((f) => f.match(JOURNAL_FILENAME_RE)?.[1])
+      .filter((d): d is string => Boolean(d));
+    const nextDate = neighborJournalDate(dates, this.session.date, "newer");
+    if (!nextDate) {
+      this.showNotice("This is the latest journal", "info");
+      this.tui.requestRender();
+      return;
+    }
+    this.pendingRolloverDate = null;
+    this.todayDate = formatLocalDate();
+    this.switchSession(nextDate, false);
+    this.showNotice(`Opened journal ${nextDate}`, "info");
     this.tui.requestRender(true);
   }
 
@@ -690,9 +735,31 @@ export class EkoApp {
     this.attachSessionWatcher();
   }
 
+  private popupWidth(): number {
+    const columns = this.terminal.columns || process.stdout.columns || 80;
+    return readingPopupWidth(columns);
+  }
+
   private applyDayMode(isPast: boolean, date: string): void {
     this.editor?.setDayContext(isPast, date);
-    this.footer?.setReadOnly(isPast);
+  }
+
+  private openHelpOverlay(): void {
+    this.closeOverlay();
+    const overlay = new HelpOverlay({
+      version: this.version,
+      devMode: this.devMode,
+      onClose: () => {
+        this.closeOverlay();
+        this.tui.requestRender();
+      },
+    });
+    this.activeOverlay = this.tui.showOverlay(overlay, {
+      width: this.popupWidth(),
+      maxHeight: "80%",
+      anchor: "center",
+    });
+    this.tui.requestRender();
   }
 
   private notifyReadOnly(): void {

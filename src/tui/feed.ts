@@ -7,7 +7,7 @@ import { formatDayLabel, formatTimeHHMM } from "../utils/time.js";
 import { clearEkoLogoImage, renderEkoLogoStack } from "./logo.js";
 import { caliper, styleProse, theme } from "./theme.js";
 
-const MAX_READING_MEASURE = 84;
+const MAX_READING_MEASURE = 92;
 /** Half the spare width, so the entry column sits in the center. */
 const LEFT_PAD_RATIO = 0.5;
 /** Cap on the left gutter so an extremely wide terminal still centers. */
@@ -22,6 +22,12 @@ export function readingLayout(width: number): { measure: number; leftPad: number
   const spare = Math.max(0, width - 4 - measure);
   const leftPad = Math.min(LEFT_PAD_MAX, Math.floor(spare * LEFT_PAD_RATIO));
   return { measure, leftPad };
+}
+
+/** Popup window: 10 columns wider than the reading measure, never wider than the terminal. */
+export function popupWidth(terminalWidth: number): number {
+  const { measure } = readingLayout(terminalWidth);
+  return Math.max(24, Math.min(terminalWidth, measure + 10));
 }
 
 /**

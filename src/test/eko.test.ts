@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,22 +9,26 @@ import { ScrollView, stripTerminalSequences, TuiAltScreen, VStack } from "@earen
 import {
   loadConfig,
   migrateJournalDirectory,
+  neighborJournalDate,
   saveConfig,
 } from "../config.js";
 import { DaySession, listDaySummaries } from "../store/day-session.js";
 import { JournalTree } from "../store/tree.js";
 import { JournalEditor } from "../tui/editor.js";
-import { JournalFeed, readingFrame } from "../tui/feed.js";
+import { JournalFeed, popupWidth, readingFrame } from "../tui/feed.js";
 import { FooterBar } from "../tui/footer.js";
 import { HeaderBar } from "../tui/header.js";
 import { DirOverlay } from "../tui/overlays/dir-overlay.js";
+import { HelpOverlay } from "../tui/overlays/help-overlay.js";
 import { ResumeOverlay } from "../tui/overlays/resume-overlay.js";
 import { TreeOverlay } from "../tui/overlays/tree-overlay.js";
 import {
   extractTags,
+  formatLocalDate,
   formatTimeHHMM,
   isValidDateStr,
   msUntilNextMidnight,
+  shiftDateStr,
 } from "../utils/time.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,6 +37,68 @@ const DIST_ENTRY = path.resolve(__dirname, "..", "index.js");
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), `eko-test-${prefix}-`));
 }
+
+/** Opens eko on a restored past day, presses Enter, then /quit. */
+const PAST_DAY_PTY = String.raw`
+import os, pty, select, sys, time
+
+node, entry = sys.argv[1], sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(node, [node, entry])
+
+def pump(until, seconds):
+    buf = b""
+    end = time.time() + seconds
+    while time.time() < end and not until(buf):
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(fd, 8192)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+seen = pump(lambda buf: b"READ ONLY" in buf, 8)
+if b"READ ONLY" not in seen:
+    sys.stderr.buffer.write(seen[-4000:])
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        pass
+    sys.exit(2)
+
+os.write(fd, b"\r")
+time.sleep(0.4)
+os.write(fd, b"\x03")
+time.sleep(0.2)
+os.write(fd, b"/quit\r")
+deadline = time.time() + 5
+status = None
+while time.time() < deadline:
+    try:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            os.read(fd, 8192)
+    except OSError:
+        pass
+    wpid, st = os.waitpid(pid, os.WNOHANG)
+    if wpid != 0:
+        status = st
+        break
+else:
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        pass
+    sys.exit(3)
+
+sys.exit(0 if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 else 1)
+`;
 
 describe("time & tag utilities", () => {
   it("extracts 24-hour HH:MM directly from ISO timestamps", () => {
@@ -295,6 +361,65 @@ describe("DaySession & Pi-style JSONL tree", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("previews a branch without writing a cursor", () => {
+    const dir = makeTempDir("preview");
+    try {
+      const session = DaySession.openOrCreate(dir, "2026-12-17");
+      const root = session.appendEntry("Root", new Date(2026, 11, 17, 10, 0, 0));
+      session.appendEntry("Branch A", new Date(2026, 11, 17, 11, 0, 0));
+      session.selectNode(root.id);
+      const branchB = session.appendEntry("Branch B", new Date(2026, 11, 17, 12, 0, 0));
+      const before = fs.readFileSync(session.filePath, "utf8");
+
+      session.previewNode(root.id);
+      assert.equal(session.tree.activeLeafId, root.id);
+      assert.deepEqual(
+        session.getActiveBranch().map((node) => node.entry.id),
+        [root.id],
+      );
+      assert.equal(fs.readFileSync(session.filePath, "utf8"), before);
+      session.dispose();
+
+      const reopened = DaySession.openExisting(dir, "2026-12-17");
+      assert.ok(reopened);
+      assert.equal(reopened.tree.activeLeafId, branchB.id);
+      reopened.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("deletes an entry, drops its label, and reattaches its children", () => {
+    const dir = makeTempDir("delete");
+    try {
+      const session = DaySession.openOrCreate(dir, "2026-12-17");
+      const root = session.appendEntry("Root thought", new Date(2026, 11, 17, 10, 0, 0));
+      const middle = session.appendEntry("Middle thought", new Date(2026, 11, 17, 11, 0, 0));
+      const child = session.appendEntry("Child thought", new Date(2026, 11, 17, 12, 0, 0));
+      session.setLabel(middle.id, "drop-me");
+      session.selectNode(middle.id);
+
+      session.deleteEntry(middle.id);
+
+      assert.equal(session.tree.getNode(middle.id), undefined);
+      assert.equal(session.tree.getNode(child.id)?.entry.parentId, root.id);
+      assert.equal(session.tree.getNode(child.id)?.label, undefined);
+      assert.equal(session.tree.activeLeafId, root.id);
+      const raw = fs.readFileSync(session.filePath, "utf8");
+      assert.equal(raw.includes("Middle thought"), false);
+      assert.equal(raw.includes("drop-me"), false);
+      assert.equal(raw.includes("Child thought"), true);
+
+      const reopened = DaySession.openExisting(dir, "2026-12-17");
+      assert.equal(reopened?.tree.getNode(child.id)?.entry.parentId, root.id);
+      assert.equal(reopened?.tree.activeLeafId, root.id);
+      reopened?.dispose();
+      session.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("config & safe directory migration", () => {
@@ -338,6 +463,16 @@ describe("config & safe directory migration", () => {
       else process.env.EKO_CONFIG_PATH = prevCfgEnv;
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("steps to the nearest older or newer journal and stops at the ends", () => {
+    const dates = ["2026-12-19", "2026-12-17", "2026-12-15"];
+    assert.equal(neighborJournalDate(dates, "2026-12-19", "older"), "2026-12-17");
+    assert.equal(neighborJournalDate(dates, "2026-12-17", "older"), "2026-12-15");
+    assert.equal(neighborJournalDate(dates, "2026-12-15", "older"), null);
+    assert.equal(neighborJournalDate(dates, "2026-12-15", "newer"), "2026-12-17");
+    assert.equal(neighborJournalDate(dates, "2026-12-17", "newer"), "2026-12-19");
+    assert.equal(neighborJournalDate(dates, "2026-12-19", "newer"), null);
   });
 });
 
@@ -384,13 +519,13 @@ describe("TUI components & overlays", () => {
       const longestMeasureLine = Math.max(...measureLines.map((l) => l.length));
       assert.ok(longestMeasureLine <= 86, `expected measure <= 86 cols, got ${longestMeasureLine}`);
 
-      // A wide terminal centers the 84-col column: the gap on the right matches the indent
+      // A wide terminal centers the 92-col column: the gap on the right matches the indent
       const leadingOf = (lines: string[]) => {
         const first = lines.find((l) => l.trim().length > 0) ?? "";
         return first.length - first.trimStart().length;
       };
       const inset160 = leadingOf(feed.render(160).map((l) => stripTerminalSequences(l)));
-      const rightGap = 160 - inset160 - 84;
+      const rightGap = 160 - inset160 - 92;
       assert.ok(Math.abs(inset160 - rightGap) <= 1, `expected a centered column, indent ${inset160} right ${rightGap}`);
 
       // Continued-from banner renders at top with OSC 8 file:// hyperlink
@@ -473,10 +608,32 @@ describe("TUI components & overlays", () => {
 
       const prodFooter = stripTerminalSequences(new FooterBar(dir, false).render(100)[0]);
       const devFooter = stripTerminalSequences(new FooterBar(dir, true).render(100)[0]);
+      assert.ok(!prodFooter.includes("Enter: add"));
+      assert.ok(prodFooter.includes("Shift+Enter: newline"));
+      assert.ok(prodFooter.includes("/help: commands"));
+      assert.ok(prodFooter.includes("/quit: quit"));
+      assert.equal(prodFooter, devFooter);
       assert.ok(!prodFooter.includes("/reload"));
-      assert.ok(devFooter.includes("/reload"));
-      assert.ok(!prodFooter.includes("Ctrl+C quit"));
-      assert.ok(prodFooter.includes("/quit"));
+
+      const help = new HelpOverlay({ version: "0.1.0", onClose: () => {} });
+      const helpLines = help.render(70).map((l) => stripTerminalSequences(l));
+      assert.ok(helpLines.some((l) => l.includes("HELP")));
+      assert.ok(helpLines.some((l) => l.includes("v0.1.0")));
+      assert.ok(helpLines.some((l) => l.includes("/tree")));
+      assert.ok(helpLines.some((l) => l.includes("/help")));
+      assert.ok(!helpLines.some((l) => l.includes("/reload")));
+      const devHelp = new HelpOverlay({ version: "v0.1.0", devMode: true, onClose: () => {} });
+      const devHelpLines = devHelp.render(70).map((l) => stripTerminalSequences(l));
+      assert.ok(devHelpLines.some((l) => l.includes("/reload")));
+      let helpClosed = false;
+      const closable = new HelpOverlay({
+        version: "0.1.0",
+        onClose: () => {
+          helpClosed = true;
+        },
+      });
+      closable.handleInput("\x1b");
+      assert.equal(helpClosed, true);
 
       // Retro CRT box editor (Option 2) renders sharp borders, EKO header, and airy > prompt
       const fakeTui = {
@@ -532,7 +689,8 @@ describe("TUI components & overlays", () => {
       assert.ok(screen[0].includes("EKO"), `expected pinned header on row 0, got: ${JSON.stringify(screen[0])}`);
       assert.ok(screen.some((l) => l.includes("Entry number 50")), "expected latest entry visible at bottom");
       assert.ok(!screen.some((l) => l.includes("Entry number 1 ")), "expected earliest entry scrolled above viewport");
-      assert.ok(screen[19].includes("/quit"), `expected pinned footer on last row, got: ${JSON.stringify(screen[19])}`);
+      assert.ok(screen[19].includes("Shift+Enter"), `expected pinned footer on last row, got: ${JSON.stringify(screen[19])}`);
+      assert.ok(screen[19].includes("/help"), `expected /help on the footer, got: ${JSON.stringify(screen[19])}`);
       altTui.stop();
       longSession.dispose();
 
@@ -583,10 +741,12 @@ describe("TUI components & overlays", () => {
       assert.ok(!todayLines.some((l) => l.includes("READ ONLY")));
 
       const footer = new FooterBar(dir, false);
-      footer.setReadOnly(true);
       const footerLine = stripTerminalSequences(footer.render(140)[0]);
-      assert.ok(footerLine.includes("/today to write"));
-      assert.ok(!footerLine.includes("Enter send"));
+      assert.ok(!footerLine.includes("Enter: add"));
+      assert.ok(footerLine.includes("/quit: quit"));
+      assert.ok(footerLine.includes("Shift+Enter: newline"));
+      assert.ok(footerLine.includes("/help"));
+      assert.ok(!footerLine.includes("/today"));
 
       const session = DaySession.openOrCreate(dir, "2026-12-01");
       session.appendEntry("Old thought", new Date(2026, 11, 1, 9, 0, 0));
@@ -617,7 +777,7 @@ describe("TUI components & overlays", () => {
       assert.ok(treeLines.some((l) => l.includes("read-only")));
       tree.handleInput("e");
       tree.handleInput("l");
-      tree.handleInput("n");
+      tree.handleInput("d");
       assert.equal(wrote, false);
       assert.equal(selected, undefined);
       assert.equal(writeBlocked, 3);
@@ -679,12 +839,67 @@ describe("TUI components & overlays", () => {
 
       const narrow = readingFrame(80);
       assert.equal(narrow.active, false);
+      assert.equal(popupWidth(160), 102);
+      assert.equal(popupWidth(80), 80);
       const narrowRule = stripTerminalSequences(header.render(80)[1]);
       assert.equal(narrowRule.length, 80);
 
       session.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("EkoApp past-day guard", () => {
+  it("does not append when Enter is pressed on a past day", () => {
+    const root = makeTempDir("app-past");
+    const cfgPath = path.join(root, "config.json");
+    const journalDir = path.join(root, "days");
+    const statePath = path.join(root, "reload.json");
+    const past = shiftDateStr(formatLocalDate(), -1);
+    const prevCfgEnv = process.env.EKO_CONFIG_PATH;
+    process.env.EKO_CONFIG_PATH = cfgPath;
+
+    try {
+      saveConfig({ version: 1, journalDir });
+      const session = DaySession.openOrCreate(journalDir, past);
+      session.appendEntry("already there");
+      const filePath = session.filePath;
+      session.dispose();
+      const before = fs.readFileSync(filePath, "utf8");
+      fs.writeFileSync(
+        statePath,
+        JSON.stringify({ date: past, draft: "sneaky thought", reviseState: null }),
+      );
+
+      const result = spawnSync(
+        "python3",
+        ["-c", PAST_DAY_PTY, process.execPath, DIST_ENTRY],
+        {
+          env: {
+            ...process.env,
+            EKO_CONFIG_PATH: cfgPath,
+            EKO_DEV: "1",
+            EKO_DEV_CHILD: "1",
+            EKO_RELOAD_STATE_FILE: statePath,
+            TERM: "xterm-256color",
+          },
+          encoding: "utf8",
+          timeout: 15_000,
+        },
+      );
+      assert.equal(
+        result.status,
+        0,
+        `past-day app exited ${result.status}\n${result.stderr}\n${result.stdout}`,
+      );
+      assert.equal(fs.readFileSync(filePath, "utf8"), before);
+      assert.equal(fs.existsSync(path.join(journalDir, `${formatLocalDate()}.jsonl`)), false);
+    } finally {
+      if (prevCfgEnv === undefined) delete process.env.EKO_CONFIG_PATH;
+      else process.env.EKO_CONFIG_PATH = prevCfgEnv;
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });

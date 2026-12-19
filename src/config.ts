@@ -96,6 +96,27 @@ export function listJournalFiles(journalDir: string): string[] {
     .sort((a, b) => b.localeCompare(a));
 }
 
+/**
+ * Nearest journal date in `dates` (newest-first) that is older or newer than `current`.
+ * Returns null when the walk cannot go further.
+ */
+export function neighborJournalDate(
+  dates: readonly string[],
+  current: string,
+  direction: "older" | "newer",
+): string | null {
+  if (direction === "older") {
+    return dates.find((date) => date < current) ?? null;
+  }
+  let nearest: string | null = null;
+  for (const date of dates) {
+    if (date > current && (nearest === null || date < nearest)) {
+      nearest = date;
+    }
+  }
+  return nearest;
+}
+
 function moveFileSafe(src: string, dst: string): void {
   try {
     fs.renameSync(src, dst);

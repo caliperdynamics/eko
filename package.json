@@ -14,10 +14,10 @@
     "typecheck": "tsc --noEmit"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.19.0"
   },
   "dependencies": {
-    "@earendil-works/pi-tui": "latest"
+    "@earendil-works/pi-tui": "1.10.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

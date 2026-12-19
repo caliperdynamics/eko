@@ -9,7 +9,7 @@
 
 ## Commands
 
-Run from `~/Developer/eko` (Node `>=22.0.0`, ESM, strict TypeScript):
+Run from `~/Developer/eko` (Node `>=22.19.0`, ESM, strict TypeScript):
 
 ```bash
 npm run build      # Compile src/ -> dist/ via tsc (updates globally linked `eko`)
@@ -39,8 +39,8 @@ All colors live in `src/tui/theme.ts` (derived from `caliper_web/DESIGN.md`). Do
 - **Tokens:** `#f4f4f4` (`paper`), `#e4e4e4` (`inkSoft`), `#bdbdbd` (`linkGray`), `#8a8a8a` (`inkMute`), `#4a4a4a` (`plateBarFg` / `plateBar`), `#3a3a3a` (`hairline`), `#111111` (text on inverted fills).
 - **Hard rules:** Square corners only (`┌─ ┐ └─ ┘`, never rounded). No accent colors (including no orange/cyan/green in the default theme), no gradients, no glow, no soft shadows.
 - **Selection & stamps:** Active selected rows (`/tree`, `/archive`, `/` autocomplete) and `PAST` / `REVISING` badges use `#f4f4f4` fill with `#111111` ink (no weight change on selected rows).
-- **Overlays (`src/tui/overlays/box-frame.ts`):** Caliper window style — `#f4f4f4` square outer frame + solid `#4a4a4a` title bar with uppercase title text.
-- **Feed (`src/tui/feed.ts`):** 84-char `MAX_READING_MEASURE`, centered on wide terminals (equal gutters via `LEFT_PAD_RATIO` 0.5). `HH:MM` header line above prose, one blank line between entries, `#tags` and links underlined in `#bdbdbd`. Header, footer, and the prompt box stay full width.
+- **Overlays (`src/tui/overlays/box-frame.ts`):** Caliper window style — `#f4f4f4` square outer frame + solid `#4a4a4a` title bar with uppercase title text. Popup width is the reading measure plus 10 columns, clamped to the terminal.
+- **Feed (`src/tui/feed.ts`):** 92-char `MAX_READING_MEASURE`, centered on wide terminals (equal gutters via `LEFT_PAD_RATIO` 0.5). `HH:MM` header line above prose, one blank line between entries, `#tags` and links underlined in `#bdbdbd`. Header, footer, and the prompt box stay full width.
 - **Editor (`src/tui/editor.ts`):** Square bordered box (`┌─ HH:MM ─┐`, `│  > ...  │`, `└─┘`) with 1 blank inner row top/bottom and 2-space inner horizontal padding. The box stays full width. Uses `SlashCommandAutocompleteProvider` (deliberately no `@` or `#` filesystem autocomplete). Past days replace the time tag with `READ ONLY · YYYY-MM-DD` and draw the whole box in `#8a8a8a` so the prompt looks inactive.
 
 ---
@@ -68,7 +68,7 @@ src/
 │   ├── footer.ts             # Keybind hints & transient status notices
 │   └── overlays/
 │       ├── box-frame.ts      # Shared Caliper window frame helper
-│       ├── tree-overlay.ts   # /tree navigator (switch, revise, label, new root, filter, refresh)
+│       ├── tree-overlay.ts   # /tree navigator (switch, revise, label, delete, filter, refresh)
 │       ├── resume-overlay.ts # /archive day picker (fuzzy filter, newest-first)
 │       └── dir-overlay.ts    # First-run journalDir setup & /dir migration modal
 └── test/
@@ -79,15 +79,16 @@ src/
 
 ## Storage & Runtime Invariants
 
-- **Single session in memory:** Only one `DaySession` is loaded at a time. Switching days (`/archive`, `/prev`, `/today`, midnight rollover) calls `session.dispose()` first.
+- **Single session in memory:** Only one `DaySession` is loaded at a time. Switching days (`/archive`, `/prev`, `/next`, `/today`, midnight rollover) calls `session.dispose()` first.
 - **JSONL schema (`eko/v1`):**
   - `day` (line 1): `{ type, schema, date, tz, createdAt, continuedFrom? }`
   - `entry`: `{ type, id, parentId, ts, text, tags, editedAt?, history? }` (`history` is oldest → newest `[{ ts, text }]`, only present on edited entries; `text` is always latest, `ts` is original creation time)
   - `label`: `{ type, id, targetId, ts, label }` (empty `label` clears)
   - `cursor`: `{ type, leafId, ts }`
   - Keep any schema change reflected in `src/cli/commands.ts` (`eko read`, `eko schema`).
-- **In-place edits with lossless history:** `/tree` → `e` atomically updates the entry's line in place (`write tmp → rename`), appending the prior version to `history` (oldest → newest) and setting `editedAt`. It never creates a branch, keeps `id`/`ts`/`parentId`/children/`activeLeafId` intact, and is a no-op if text is unchanged. Normal `Enter` entries stay strictly append-only. `e`, `l`, and `n` work on today only.
-- **Past days are read-only:** A loaded day other than today accepts slash commands and `/tree` branch switches, and refuses appends, in-place edits, labels, and new roots. A draft carried in from today stays in the editor until `/today` or Ctrl+C. An edit already in progress still saves to its original day across midnight.
+- **In-place edits with lossless history:** `/tree` → `e` atomically updates the entry's line in place (`write tmp → rename`), appending the prior version to `history` (oldest → newest) and setting `editedAt`. It never creates a branch, keeps `id`/`ts`/`parentId`/children/`activeLeafId` intact, and is a no-op if text is unchanged. Normal `Enter` entries stay strictly append-only. `e`, `l`, and `d` work on today only.
+- **Delete an entry:** `/tree` → `d`, then Enter, removes that entry's line and any labels aimed at it. Children are reattached to its parent. A cursor that pointed at it moves to the parent. The text is not kept in `history`.
+- **Past days are read-only:** A loaded day other than today accepts slash commands and `/tree` branch viewing, and refuses appends, in-place edits, labels, deletes, and cursor writes. Viewing a branch does not change the branch that opens next time. A draft carried in from today stays in the editor until `/today` or Ctrl+C. An edit already in progress still saves to its original day across midnight.
 - **Midnight rollover:** Strict `00:00` local time. If the editor is empty, roll over immediately with no link. If the user is mid-draft, defer the visual flip until `Enter`, then write `continuedFrom: { date, entryId, file }` on the new day's `day` header. If revising an entry across `00:00`, save the revision to its original day before switching.
 - **External edit safety:** `DaySession` watches the parent `journalDir` (survives vim/VS Code atomic save-and-rename), skips self-writes via `(size, mtimeMs)`, calls `reloadIfChanged()` before every write (prevents accidental forks across concurrent terminals), and prepends `\n` if the file lacks a trailing newline.
 - **Render caching:** Keep `JournalFeed` per-entry caching keyed by `(id, label, text, editedAt, width)` so `TuiMainScreen` diffs unchanged offscreen lines by reference identity. Call `markDirty()` on appends/edits and `invalidate()` (which clears `entryCache`) on external reloads.
