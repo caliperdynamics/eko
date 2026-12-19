@@ -374,15 +374,23 @@ describe("TUI components & overlays", () => {
       assert.ok(plain.includes("  Second paragraph"));
       assert.equal(plain[ts2Idx + 1], "  Next entry");
 
-      // Wide terminal caps reading measure to 84 chars (+ 2-space left margin)
+      // Wide terminal caps the reading measure to 84 cols (+ 2-space left margin)
       s.appendEntry(
         "word ".repeat(35).trim(),
         new Date(2026, 11, 17, 21, 35, 0),
       );
       feed.markDirty();
-      const wideLines = feed.render(160).map((l) => stripTerminalSequences(l));
-      const longestWideLine = Math.max(...wideLines.map((l) => l.length));
-      assert.ok(longestWideLine <= 86, `expected measure <= 86 cols, got ${longestWideLine}`);
+      const measureLines = feed.render(88).map((l) => stripTerminalSequences(l));
+      const longestMeasureLine = Math.max(...measureLines.map((l) => l.length));
+      assert.ok(longestMeasureLine <= 86, `expected measure <= 86 cols, got ${longestMeasureLine}`);
+
+      // Very wide terminal insets the 84-char column with a growing left gutter
+      const insetLines = feed.render(160).map((l) => stripTerminalSequences(l));
+      const firstNonBlank = insetLines.find((l) => l.trim().length > 0);
+      const leadingSpaces = firstNonBlank
+        ? firstNonBlank.length - firstNonBlank.trimStart().length
+        : 0;
+      assert.ok(leadingSpaces > 2, `expected inset column, got ${leadingSpaces}`);
 
       // Continued-from banner renders at top with OSC 8 file:// hyperlink
       const cont = DaySession.openOrCreate(
@@ -528,6 +536,93 @@ describe("TUI components & overlays", () => {
       longSession.dispose();
 
       s.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps past days read-only in the editor, footer, and tree", () => {
+    const dir = makeTempDir("readonly");
+    try {
+      const fakeTui = {
+        terminal: { rows: 24, columns: 80 },
+        requestRender() {},
+      } as unknown as import("@earendil-works/pi-tui").TUI;
+      const editor = new JournalEditor(fakeTui, [{ name: "today", description: "Today" }]);
+      editor.setDayContext(true, "2026-12-01");
+      let blocked = 0;
+      editor.onReadOnlyAttempt = () => {
+        blocked += 1;
+      };
+
+      editor.handleInput("morning");
+      assert.equal(editor.getText(), "");
+      assert.equal(blocked, 1);
+
+      editor.setText("carried draft");
+      editor.handleInput("\r");
+      assert.equal(editor.getText(), "carried draft");
+      assert.equal(blocked, 2);
+
+      editor.setText("");
+      editor.handleInput("/");
+      editor.handleInput("t");
+      assert.equal(editor.getText(), "/t");
+
+      const pastRaw = editor.render(80);
+      const pastLines = pastRaw.map((l) => stripTerminalSequences(l));
+      assert.ok(pastLines.some((l) => l.includes("READ ONLY · 2026-12-01")));
+      const readOnlyLine = pastRaw.find((l) => stripTerminalSequences(l).includes("READ ONLY"));
+      assert.ok(readOnlyLine?.includes("\x1b[38;2;138;138;138m"), "past prompt should use muted ink");
+      assert.ok(!readOnlyLine?.includes("\x1b[48;2;244;244;244m"), "past prompt should not use the active stamp");
+
+      editor.setDayContext(false, "2026-12-19");
+      editor.setText("");
+      const todayLines = editor.render(80).map((l) => stripTerminalSequences(l));
+      assert.ok(!todayLines.some((l) => l.includes("READ ONLY")));
+
+      const footer = new FooterBar(dir, false);
+      footer.setReadOnly(true);
+      const footerLine = stripTerminalSequences(footer.render(140)[0]);
+      assert.ok(footerLine.includes("/today to write"));
+      assert.ok(!footerLine.includes("Enter send"));
+
+      const session = DaySession.openOrCreate(dir, "2026-12-01");
+      session.appendEntry("Old thought", new Date(2026, 11, 1, 9, 0, 0));
+      let wrote = false;
+      let selected: string | null | undefined;
+      let writeBlocked = 0;
+      const tree = new TreeOverlay(
+        session,
+        {
+          onSelectNode: (id) => {
+            selected = id;
+          },
+          onEditNode: () => {
+            wrote = true;
+          },
+          onSetLabel: () => {
+            wrote = true;
+          },
+          onClose: () => {},
+          onWriteBlocked: () => {
+            writeBlocked += 1;
+          },
+        },
+        14,
+        { readOnly: true },
+      );
+      const treeLines = tree.render(70).map((l) => stripTerminalSequences(l));
+      assert.ok(treeLines.some((l) => l.includes("read-only")));
+      tree.handleInput("e");
+      tree.handleInput("l");
+      tree.handleInput("n");
+      assert.equal(wrote, false);
+      assert.equal(selected, undefined);
+      assert.equal(writeBlocked, 3);
+      tree.handleInput("\r");
+      assert.equal(typeof selected, "string");
+      session.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

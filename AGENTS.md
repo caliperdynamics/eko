@@ -40,8 +40,8 @@ All colors live in `src/tui/theme.ts` (derived from `caliper_web/DESIGN.md`). Do
 - **Hard rules:** Square corners only (`┌─ ┐ └─ ┘`, never rounded). No accent colors (including no orange/cyan/green in the default theme), no gradients, no glow, no soft shadows.
 - **Selection & stamps:** Active selected rows (`/tree`, `/archive`, `/` autocomplete) and `PAST` / `REVISING` badges use `#f4f4f4` fill with `#111111` ink (no weight change on selected rows).
 - **Overlays (`src/tui/overlays/box-frame.ts`):** Caliper window style — `#f4f4f4` square outer frame + solid `#4a4a4a` title bar with uppercase title text.
-- **Feed (`src/tui/feed.ts`):** 84-char `MAX_READING_MEASURE`, `HH:MM` header line above prose, one blank line between entries, `#tags` and links underlined in `#bdbdbd`.
-- **Editor (`src/tui/editor.ts`):** Square bordered box (`┌─ HH:MM ─┐`, `│  > ...  │`, `└─┘`) with 1 blank inner row top/bottom and 2-space inner horizontal padding. Uses `SlashCommandAutocompleteProvider` (deliberately no `@` or `#` filesystem autocomplete).
+- **Feed (`src/tui/feed.ts`):** 84-char `MAX_READING_MEASURE`, centered on wide terminals with a growing gutter (equal gaps both sides via `LEFT_PAD_RATIO`), `HH:MM` header line above prose, one blank line between entries, `#tags` and links underlined in `#bdbdbd`.
+- **Editor (`src/tui/editor.ts`):** Square bordered box (`┌─ HH:MM ─┐`, `│  > ...  │`, `└─┘`) with 1 blank inner row top/bottom and 2-space inner horizontal padding. Uses `SlashCommandAutocompleteProvider` (deliberately no `@` or `#` filesystem autocomplete). Past days replace the time tag with `READ ONLY · YYYY-MM-DD` and draw the whole box in `#8a8a8a` so the prompt looks inactive.
 
 ---
 
@@ -86,7 +86,8 @@ src/
   - `label`: `{ type, id, targetId, ts, label }` (empty `label` clears)
   - `cursor`: `{ type, leafId, ts }`
   - Keep any schema change reflected in `src/cli/commands.ts` (`eko read`, `eko schema`).
-- **In-place edits with lossless history:** `/tree` → `e` atomically updates the entry's line in place (`write tmp → rename`), appending the prior version to `history` (oldest → newest) and setting `editedAt`. It never creates a branch, keeps `id`/`ts`/`parentId`/children/`activeLeafId` intact, and is a no-op if text is unchanged. Normal `Enter` entries stay strictly append-only.
+- **In-place edits with lossless history:** `/tree` → `e` atomically updates the entry's line in place (`write tmp → rename`), appending the prior version to `history` (oldest → newest) and setting `editedAt`. It never creates a branch, keeps `id`/`ts`/`parentId`/children/`activeLeafId` intact, and is a no-op if text is unchanged. Normal `Enter` entries stay strictly append-only. `e`, `l`, and `n` work on today only.
+- **Past days are read-only:** A loaded day other than today accepts slash commands and `/tree` branch switches, and refuses appends, in-place edits, labels, and new roots. A draft carried in from today stays in the editor until `/today` or Ctrl+C. An edit already in progress still saves to its original day across midnight.
 - **Midnight rollover:** Strict `00:00` local time. If the editor is empty, roll over immediately with no link. If the user is mid-draft, defer the visual flip until `Enter`, then write `continuedFrom: { date, entryId, file }` on the new day's `day` header. If revising an entry across `00:00`, save the revision to its original day before switching.
 - **External edit safety:** `DaySession` watches the parent `journalDir` (survives vim/VS Code atomic save-and-rename), skips self-writes via `(size, mtimeMs)`, calls `reloadIfChanged()` before every write (prevents accidental forks across concurrent terminals), and prepends `\n` if the file lacks a trailing newline.
 - **Render caching:** Keep `JournalFeed` per-entry caching keyed by `(id, label, text, editedAt, width)` so `TuiMainScreen` diffs unchanged offscreen lines by reference identity. Call `markDirty()` on appends/edits and `invalidate()` (which clears `entryCache`) on external reloads.

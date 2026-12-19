@@ -22,7 +22,7 @@ Ideas parked for post-v1 iterations:
 ## LLM Agent Integration
 - [ ] **In-TUI `/reflect`:** Delegate directly from inside `eko` to a configurable agent CLI (`pi`, `omp`, etc.) fed with `eko read` output.
 - [ ] **Agent skill file:** Ship a ready-to-install `eko` skill so coding/personal agents automatically know how to query and analyze your journals.
-- [ ] **Read-only guard option for past days:** Configurable toggle in `config.json` to lock past days opened from `/archive` against accidental appends unless unlocked.
+- [x] **Past days are read-only:** Any day other than today refuses new entries, in-place edits, labels, and new roots. Slash commands and `/tree` branch switching still work. No config toggle.
 
 ## Watchlist / Areas to Keep an Eye On
 - [ ] **Raw JSONL `revises` & side-branch handling by LLM agents:** Revisions are currently append-only sibling nodes (`revises: <id>`). `eko read` already resolves only the active branch, and modern agents generally understand `revises` in raw `.jsonl`, but watch for any double-counting or confusion when agents read raw files directly. If needed later: drop an `AGENTS.md` hint in `journalDir`, make `e` rewrite in-place, or add a `/compact` command.

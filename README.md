@@ -133,7 +133,7 @@ or run `sudo npm install -g .` (works, but a user prefix avoids touching system 
 
 ## Keybindings & Slash Commands
 
-- `Enter` — log entry (with 24-hour `HH:MM` timestamp)
+- `Enter` — log an entry on today (with a 24-hour `HH:MM` timestamp). Past days are read-only.
 - `Shift+Enter` — insert newline inside an entry
 - `/tree` (`Ctrl+T`) — Pi-style tree navigator: switch branch (`Enter`), edit in place with history (`e`), bookmark label (`l`), start new root branch (`n`), filter (`/`)
 - `/archive` (`Ctrl+O`, alias `/open`) — open the archive of past journals (drops current day from memory)

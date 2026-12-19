@@ -8,6 +8,27 @@ import { clearEkoLogoImage, renderEkoLogoStack } from "./logo.js";
 import { caliper, styleProse, theme } from "./theme.js";
 
 const MAX_READING_MEASURE = 84;
+/** Fraction of the spare width used as the left gutter. 0.5 = equal gap on both sides (centered). */
+const LEFT_PAD_RATIO = 0.5;
+/** Cap on the left gutter (high enough that the equal-gap layout stays symmetric). */
+const LEFT_PAD_MAX = 512;
+
+/** Reading-measure layout shared by the feed and the editor box. */
+/**
+ * Centered reading-measure layout tuned to `maxMeasure`. The left gutter is a
+ * fraction of the spare width (0.5 = equal gaps both sides); it stays 0 when
+ * there is no spare, so narrow terminals fill as before.
+ */
+export function centeredLayout(width: number, maxMeasure: number): { measure: number; leftPad: number } {
+  const measure = Math.max(12, Math.min(width - 4, maxMeasure));
+  const spare = Math.max(0, width - 4 - measure);
+  const leftPad = Math.min(LEFT_PAD_MAX, Math.floor(spare * LEFT_PAD_RATIO));
+  return { measure, leftPad };
+}
+
+export function readingLayout(width: number): { measure: number; leftPad: number } {
+  return centeredLayout(width, MAX_READING_MEASURE);
+}
 
 interface EntryCacheItem {
   width: number;
@@ -93,7 +114,8 @@ export class JournalFeed implements Component {
 
     const hhmm = formatTimeHHMM(node.entry.ts);
     const margin = "  ";
-    const contentWidth = Math.max(12, Math.min(width - 4, MAX_READING_MEASURE)); // comfortable reading measure on wide screens
+    const { measure, leftPad } = this.layoutFor(width);
+    const lead = " ".repeat(leftPad) + margin;
 
     const headerParts: string[] = [theme.timestamp(hhmm)];
     if (node.label) {
@@ -103,15 +125,15 @@ export class JournalFeed implements Component {
       headerParts.push(theme.revised("✎"));
     }
 
-    const out: string[] = [margin + headerParts.join("  ")];
+    const out: string[] = [lead + headerParts.join("  ")];
 
     const styledText = styleProse(node.entry.text);
     const rawLines = styledText.split("\n");
     for (const paragraph of rawLines) {
       const wrapped =
-        paragraph.length === 0 ? [""] : wrapTextWithAnsi(paragraph, contentWidth);
+        paragraph.length === 0 ? [""] : wrapTextWithAnsi(paragraph, measure);
       for (const line of wrapped) {
-        out.push(margin + line);
+        out.push(lead + line);
       }
     }
 
@@ -123,6 +145,16 @@ export class JournalFeed implements Component {
       lines: out,
     });
     return out;
+  }
+
+  /**
+   * Resolve the reading measure and a left gutter that grows with the spare
+   * width. `LEFT_PAD_RATIO` controls the gutter: 0.5 centers the column with
+   * equal gaps on both sides; < 0.5 keeps it left-of-center. `leftPad` stays 0
+   * when there is no spare, so narrow terminals are unchanged.
+   */
+  private layoutFor(width: number): { measure: number; leftPad: number } {
+    return readingLayout(width);
   }
 
   private renderContinuedBanner(): string | null {
@@ -168,7 +200,9 @@ export class JournalFeed implements Component {
       center(hint, caliper.plateBarFg(hint)),
     ];
 
-    const topLines: string[] = continuedLine ? ["", continuedLine] : [];
+    const { leftPad } = this.layoutFor(width);
+    const pad = " ".repeat(leftPad);
+    const topLines: string[] = continuedLine ? ["", pad + continuedLine] : [];
     const available = Math.max(block.length + 2, viewportRows - topLines.length);
     const topPad = Math.max(1, Math.floor((available - block.length) / 2));
     const out: string[] = [...topLines];
@@ -188,6 +222,8 @@ export class JournalFeed implements Component {
       return this.cachedLines;
     }
 
+    const { measure, leftPad } = this.layoutFor(width);
+    const pad = " ".repeat(leftPad);
     const continuedLine = this.renderContinuedBanner();
     const branch = this.session.getActiveBranch();
     if (branch.length === 0) {
@@ -195,11 +231,13 @@ export class JournalFeed implements Component {
         this.clearWelcomeImage();
         const msg =
           "  No entries on this branch. Press /tree to inspect branches or /today to return.";
-        const wrapped = wrapTextWithAnsi(theme.muted(msg), Math.max(10, width - 2));
+        const wrapped = wrapTextWithAnsi(theme.muted(msg), measure).map((l) => pad + l);
         this.cachedWidth = width;
         this.cachedRows = viewportRows;
         this.cachedVersion = this.version;
-        this.cachedLines = continuedLine ? ["", continuedLine, "", ...wrapped, ""] : ["", ...wrapped, ""];
+        this.cachedLines = continuedLine
+          ? ["", pad + continuedLine, "", ...wrapped, ""]
+          : ["", ...wrapped, ""];
         return this.cachedLines;
       }
 
@@ -215,7 +253,7 @@ export class JournalFeed implements Component {
 
     const lines: string[] = [""];
     if (continuedLine) {
-      lines.push(continuedLine, "");
+      lines.push(pad + continuedLine, "");
     }
     for (let i = 0; i < branch.length; i++) {
       const rendered = this.renderEntry(branch[i], width);

@@ -210,8 +210,9 @@ export class EkoApp {
       },
     });
     this.editor = new JournalEditor(this.tui, commands);
-    this.editor.setDayContext(isPast, this.session.date);
+    this.editor.onReadOnlyAttempt = () => this.notifyReadOnly();
     this.footer = new FooterBar(this.journalDir, this.devMode);
+    this.applyDayMode(isPast, this.session.date);
 
     if (restored) {
       if (restored.reviseState && this.session.tree.getNode(restored.reviseState.targetId)) {
@@ -340,7 +341,7 @@ export class EkoApp {
         } else if (realToday !== this.todayDate || this.pendingRolloverDate) {
           this.todayDate = realToday;
           this.pendingRolloverDate = null;
-          this.editor.setDayContext(this.session.date !== this.todayDate, this.session.date);
+          this.applyDayMode(this.session.date !== this.todayDate, this.session.date);
           this.refreshSessionViews();
           this.showNotice(
             `Saved edit to ${this.session.date} · /today for ${realToday}`,
@@ -361,6 +362,12 @@ export class EkoApp {
     if (trimmed.startsWith("/")) {
       this.editor.setText("");
       this.executeSlashCommand(trimmed);
+      return;
+    }
+
+    // Past days are a reading surface. Today is the only day that accepts new entries.
+    if (this.session.date !== this.todayDate) {
+      this.notifyReadOnly();
       return;
     }
 
@@ -453,6 +460,10 @@ export class EkoApp {
       {
         onSelectNode: (nodeId) => {
           if (!this.session) return;
+          if (nodeId === null && this.session.date !== this.todayDate) {
+            this.notifyReadOnly();
+            return;
+          }
           this.session.selectNode(nodeId);
           this.closeOverlay();
           this.tui.resetTextSelection();
@@ -466,6 +477,10 @@ export class EkoApp {
         },
         onEditNode: (nodeId) => {
           if (!this.session || !this.editor) return;
+          if (this.session.date !== this.todayDate) {
+            this.notifyReadOnly();
+            return;
+          }
           const node = this.session.tree.getNode(nodeId);
           this.closeOverlay();
           if (!node) return;
@@ -478,6 +493,10 @@ export class EkoApp {
         },
         onSetLabel: (nodeId, label) => {
           if (!this.session) return;
+          if (this.session.date !== this.todayDate) {
+            this.notifyReadOnly();
+            return;
+          }
           this.session.setLabel(nodeId, label);
           this.refreshSessionViews();
           this.tui.requestRender();
@@ -486,8 +505,10 @@ export class EkoApp {
           this.closeOverlay();
           this.tui.requestRender();
         },
+        onWriteBlocked: () => this.notifyReadOnly(),
       },
       maxVisible,
+      { readOnly: this.session.date !== this.todayDate },
     );
 
     this.activeTreeOverlay = overlay;
@@ -662,11 +683,21 @@ export class EkoApp {
 
     this.tui.resetTextSelection();
     this.editor.setReviseState(null);
-    this.editor.setDayContext(isPast, next.date);
+    this.applyDayMode(isPast, next.date);
     this.header.update(next, this.todayDate);
     this.feed.setSession(next, isPast);
     this.scrollView?.scrollToEnd();
     this.attachSessionWatcher();
+  }
+
+  private applyDayMode(isPast: boolean, date: string): void {
+    this.editor?.setDayContext(isPast, date);
+    this.footer?.setReadOnly(isPast);
+  }
+
+  private notifyReadOnly(): void {
+    this.showNotice("Past day is read-only · /today to write", "warn");
+    this.tui.requestRender();
   }
 
   private refreshSessionViews(): void {

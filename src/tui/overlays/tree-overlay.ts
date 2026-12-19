@@ -19,6 +19,11 @@ export interface TreeOverlayCallbacks {
   onEditNode: (nodeId: string) => void;
   onSetLabel: (nodeId: string, label: string) => void;
   onClose: () => void;
+  onWriteBlocked?: () => void;
+}
+
+export interface TreeOverlayOptions {
+  readOnly?: boolean;
 }
 
 type OverlaySubMode = "browse" | "filter" | "label";
@@ -30,6 +35,7 @@ export class TreeOverlay implements Component, Focusable {
   private readonly session: DaySession;
   private readonly callbacks: TreeOverlayCallbacks;
   private readonly maxVisible: number;
+  private readonly readOnly: boolean;
 
   private allRows: FlatTreeRow[] = [];
   private visibleRows: FlatTreeRow[] = [];
@@ -42,10 +48,16 @@ export class TreeOverlay implements Component, Focusable {
   private readonly labelInput: Input;
   private labelTargetId: string | null = null;
 
-  constructor(session: DaySession, callbacks: TreeOverlayCallbacks, maxVisible = 14) {
+  constructor(
+    session: DaySession,
+    callbacks: TreeOverlayCallbacks,
+    maxVisible = 14,
+    options: TreeOverlayOptions = {},
+  ) {
     this.session = session;
     this.callbacks = callbacks;
     this.maxVisible = Math.max(6, maxVisible);
+    this.readOnly = options.readOnly ?? false;
 
     this.filterInput = new Input({
       prompt: "/ ",
@@ -212,6 +224,10 @@ export class TreeOverlay implements Component, Focusable {
       return;
     }
     if (data === "e") {
+      if (this.readOnly) {
+        this.callbacks.onWriteBlocked?.();
+        return;
+      }
       const row = this.getSelectedRow();
       if (row) {
         this.callbacks.onEditNode(row.node.entry.id);
@@ -219,6 +235,10 @@ export class TreeOverlay implements Component, Focusable {
       return;
     }
     if (data === "l") {
+      if (this.readOnly) {
+        this.callbacks.onWriteBlocked?.();
+        return;
+      }
       const row = this.getSelectedRow();
       if (row) {
         this.labelTargetId = row.node.entry.id;
@@ -229,6 +249,10 @@ export class TreeOverlay implements Component, Focusable {
       return;
     }
     if (data === "n") {
+      if (this.readOnly) {
+        this.callbacks.onWriteBlocked?.();
+        return;
+      }
       // Start a brand-new root branch (parentId = null)
       this.callbacks.onSelectNode(null);
       return;
@@ -347,7 +371,9 @@ export class TreeOverlay implements Component, Focusable {
         ? theme.muted("Enter save label · Esc cancel")
         : this.subMode === "filter"
           ? theme.muted("Type to filter · Enter browse · Esc clear")
-          : theme.muted("Enter switch · e edit · l label · n new root · / filter · Esc close");
+          : this.readOnly
+            ? theme.muted("Enter switch · / filter · Esc close · read-only")
+            : theme.muted("Enter switch · e edit · l label · n new root · / filter · Esc close");
 
     return renderBoxFrame(title, body, width, footerHint);
   }

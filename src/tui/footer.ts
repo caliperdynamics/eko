@@ -10,11 +10,16 @@ export interface StatusNotice {
 export class FooterBar implements Component {
   private journalDir: string;
   private readonly devMode: boolean;
+  private readOnly = false;
   private notice: StatusNotice | null = null;
 
   constructor(journalDir: string, devMode = false) {
     this.journalDir = journalDir;
     this.devMode = devMode;
+  }
+
+  setReadOnly(readOnly: boolean): void {
+    this.readOnly = readOnly;
   }
 
   setJournalDir(dir: string): void {
@@ -42,9 +47,13 @@ export class FooterBar implements Component {
               : theme.accent;
       left = " " + styler(this.notice.text);
     } else {
-      const hints = this.devMode
-        ? "Enter send · Shift+Enter newline · /tree · /archive · /reload (Ctrl+R) · /quit"
-        : "Enter send · Shift+Enter newline · /tree · /archive · /dir · /quit";
+      const hints = this.readOnly
+        ? this.devMode
+          ? "read-only · /today to write · /tree · /archive · /reload (Ctrl+R) · /quit"
+          : "read-only · /today to write · /tree · /archive · /dir · /quit"
+        : this.devMode
+          ? "Enter send · Shift+Enter newline · /tree · /archive · /reload (Ctrl+R) · /quit"
+          : "Enter send · Shift+Enter newline · /tree · /archive · /dir · /quit";
       left = " " + theme.muted(hints);
     }
 
