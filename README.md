@@ -2,7 +2,7 @@
 
 > **Eko is a journaling app that gets out of your way.**
 
-A calm, minimalist terminal journal backed by standalone, append-only daily JSONL files (`YYYY-MM-DD.jsonl`) — built for zero-friction thought capture and structured, local-first analysis by you or any LLM agent.
+A calm captain's log for interstitial journaling. Put thoughts down one after another, stamped with the time, in standalone daily JSONL files (`YYYY-MM-DD.jsonl`) for local-first ownership and analysis by you or any LLM agent.
 
 ---
 
@@ -58,6 +58,16 @@ JSONL (JSON Lines — one UTF-8 JSON object per line) keeps all the durability o
 
 ## Install & Run
 
+**Quick install (macOS & Linux):**
+
+```bash
+curl -fsSL https://caliperdynamics.com/eko/install.sh | sh
+```
+
+*(Inspect it first with `curl -fsSL … -o /tmp/eko-install.sh`, then run `sh /tmp/eko-install.sh`. The script installs a compatible Node.js if needed and links `eko` into `~/.local/bin` — no `sudo` required. Full manual steps below.)*
+
+### From source
+
 ```bash
 cd ~/Developer/eko
 npm install
@@ -72,6 +82,54 @@ eko
 ```
 
 On first run, `eko` asks where to store your daily journals (saved to `~/.config/eko/config.json`). You can change the folder later anytime with `/dir` — all `YYYY-MM-DD.jsonl` files are safely migrated.
+
+### Linux / Ubuntu
+
+`eko` needs **Node.js 22.19 or newer** — its terminal UI library (`@earendil-works/pi-tui`) requires `>=22.19.0`, and Ubuntu's bundled Node is far older (22.04 ships 12.x, 24.04 ships 18.x), so a plain `sudo apt install nodejs` won't work. Install a current LTS first.
+
+**Option A — nvm (recommended for a desktop; lets `npm link` work without `sudo`):**
+
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+nvm install --lts
+nvm use --lts
+node -v   # must be v22.19+ (v26/v24/v22 LTS all work)
+```
+
+**Option B — NodeSource apt repo (servers / one pinned LTS line):**
+
+```bash
+sudo apt update && sudo apt install -y curl ca-certificates gnupg
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install -y nodejs
+node -v
+```
+
+Then clone, build, and link:
+
+```bash
+git clone https://github.com/caliperdynamics/eko.git
+cd eko
+npm install
+npm run build
+npm link     # exposes `eko` on your PATH
+eko
+```
+
+#### If `npm link` fails with `EACCES`
+
+Global installs write to npm's global prefix (`/usr/local/lib/node_modules` by default), which a normal user can't write to. `nvm` sets that prefix under `~/.nvm`, so it works without `sudo`; with system npm, either set a user prefix:
+
+```bash
+npm config set prefix "$HOME/.npm-global"
+echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+npm link
+```
+
+or run `sudo npm install -g .` (works, but a user prefix avoids touching system dirs).
 
 ## Keybindings & Slash Commands
 
