@@ -1,7 +1,6 @@
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { DaySession } from "../store/day-session.js";
 import { formatDayLabel } from "../utils/time.js";
-import { readingFrame } from "./feed.js";
 import { theme } from "./theme.js";
 
 export class HeaderBar implements Component {
@@ -65,8 +64,6 @@ export class HeaderBar implements Component {
         : `${activeEntries}/${totalEntries} entries`;
     const rightStr = theme.muted(`${entryStr} · ${words}w`);
 
-    const frame = readingFrame(width);
-    const inner = frame.active ? frame.width : width;
     const leftStr = " " + leftParts.join(" ");
     const rightPadded = rightStr + " ";
 
@@ -74,16 +71,15 @@ export class HeaderBar implements Component {
     const rightW = visibleWidth(rightPadded);
 
     let topLine: string;
-    if (leftW + rightW + 2 <= inner) {
-      topLine = leftStr + " ".repeat(inner - leftW - rightW) + rightPadded;
+    if (leftW + rightW + 2 <= width) {
+      topLine = leftStr + " ".repeat(width - leftW - rightW) + rightPadded;
     } else {
-      topLine = truncateToWidth(leftStr, inner);
+      topLine = truncateToWidth(leftStr, width);
     }
 
-    const rule = theme.border("─".repeat(Math.max(1, inner)));
-    const prefix = frame.active ? " ".repeat(frame.left) : "";
+    const rule = theme.border("─".repeat(Math.max(1, width)));
     this.cachedWidth = width;
-    this.cachedLines = [prefix + topLine, prefix + rule];
+    this.cachedLines = [topLine, rule];
     return this.cachedLines;
   }
 }

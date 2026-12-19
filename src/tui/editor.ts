@@ -12,7 +12,6 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { formatTimeHHMM } from "../utils/time.js";
-import { readingFrame } from "./feed.js";
 import { caliper, editorTheme, theme } from "./theme.js";
 
 const TOP_BORDER_SENTINEL = "__EKO_TOP_BORDER__";
@@ -226,19 +225,10 @@ export class JournalEditor extends Editor {
     return leftCorner + frame("─".repeat(fill)) + scrollNote + rightCorner;
   }
 
-  /**
-   * Narrow terminals keep a 1-column outer margin and a full-bleed box.
-   * Wide terminals place the box on the same page as the header and the entries,
-   * and wrap the typed text at the same measure as the feed.
-   */
+  /** Full-width box with a 1-column outer margin. Typed text uses the terminal width. */
   private frameFor(width: number): { left: number; boxWidth: number; innerWidth: number } {
-    const frame = readingFrame(width);
-    if (!frame.active) {
-      const boxWidth = Math.max(24, width - 2);
-      return { left: 1, boxWidth, innerWidth: Math.max(10, boxWidth - 8) };
-    }
-    const boxWidth = Math.max(24, frame.width);
-    return { left: frame.left, boxWidth, innerWidth: Math.max(10, boxWidth - 8) };
+    const boxWidth = Math.max(24, width - 2);
+    return { left: 1, boxWidth, innerWidth: Math.max(10, boxWidth - 8) };
   }
 
   override render(width: number): string[] {

@@ -384,13 +384,14 @@ describe("TUI components & overlays", () => {
       const longestMeasureLine = Math.max(...measureLines.map((l) => l.length));
       assert.ok(longestMeasureLine <= 86, `expected measure <= 86 cols, got ${longestMeasureLine}`);
 
-      // Very wide terminal insets the 84-char column with a growing left gutter
-      const insetLines = feed.render(160).map((l) => stripTerminalSequences(l));
-      const firstNonBlank = insetLines.find((l) => l.trim().length > 0);
-      const leadingSpaces = firstNonBlank
-        ? firstNonBlank.length - firstNonBlank.trimStart().length
-        : 0;
-      assert.ok(leadingSpaces > 2, `expected inset column, got ${leadingSpaces}`);
+      // A wide terminal centers the 84-col column: the gap on the right matches the indent
+      const leadingOf = (lines: string[]) => {
+        const first = lines.find((l) => l.trim().length > 0) ?? "";
+        return first.length - first.trimStart().length;
+      };
+      const inset160 = leadingOf(feed.render(160).map((l) => stripTerminalSequences(l)));
+      const rightGap = 160 - inset160 - 84;
+      assert.ok(Math.abs(inset160 - rightGap) <= 1, `expected a centered column, indent ${inset160} right ${rightGap}`);
 
       // Continued-from banner renders at top with OSC 8 file:// hyperlink
       const cont = DaySession.openOrCreate(
@@ -639,7 +640,7 @@ describe("TUI components & overlays", () => {
       session.appendEntry("Morning coffee on a wide screen", new Date(2026, 11, 17, 9, 14, 0));
       const feed = new JournalFeed(session, false);
       const header = new HeaderBar(session, "2026-12-17", false);
-      const footer = new FooterBar(dir, false);
+      const footer = new FooterBar(path.join(os.homedir(), "Journal"), false);
       const fakeTui = {
         terminal: { rows: 24, columns: width },
         requestRender() {},
@@ -653,14 +654,15 @@ describe("TUI components & overlays", () => {
         return idx === -1 ? plain.length : idx;
       };
 
-      const rule = header.render(width)[1];
+      const rule = stripTerminalSequences(header.render(width)[1]);
       const border = editor.render(width).find((l) => stripTerminalSequences(l).includes("┌"));
       const entry = feed.render(width).find((l) => stripTerminalSequences(l).includes("Morning coffee"));
       assert.ok(border);
       assert.ok(entry);
-      assert.equal(startOf(rule), frame.left);
-      assert.equal(startOf(border), frame.left);
-      assert.equal(stripTerminalSequences(rule).trimEnd().length, frame.left + frame.width);
+      assert.equal(startOf(rule), 0);
+      assert.equal(rule.trimEnd().length, width);
+      assert.equal(startOf(border), 1);
+      assert.ok(stripTerminalSequences(border).trimEnd().length >= width - 2);
       assert.equal(startOf(entry), frame.left + 5);
 
       const prompt = editor
@@ -668,12 +670,12 @@ describe("TUI components & overlays", () => {
         .find((l) => stripTerminalSequences(l).includes("writing at the same measure"));
       assert.ok(prompt);
       const promptPlain = stripTerminalSequences(prompt);
-      const typedAt = promptPlain.indexOf("writing at the same measure");
-      assert.equal(typedAt, frame.left + 5);
+      assert.ok(promptPlain.includes("writing at the same measure"));
 
       const footerPlain = stripTerminalSequences(footer.render(width)[0]);
-      assert.equal(startOf(footer.render(width)[0]), frame.left + 1);
-      assert.ok(footerPlain.trimEnd().length <= frame.left + frame.width);
+      assert.equal(startOf(footer.render(width)[0]), 1);
+      assert.equal(footerPlain.length, width);
+      assert.ok(footerPlain.trimEnd().endsWith("~/Journal"));
 
       const narrow = readingFrame(80);
       assert.equal(narrow.active, false);

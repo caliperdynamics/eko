@@ -8,33 +8,25 @@ import { clearEkoLogoImage, renderEkoLogoStack } from "./logo.js";
 import { caliper, styleProse, theme } from "./theme.js";
 
 const MAX_READING_MEASURE = 84;
-/** Fraction of the spare width used as the left gutter. 0.5 = equal gap on both sides (centered). */
+/** Half the spare width, so the entry column sits in the center. */
 const LEFT_PAD_RATIO = 0.5;
-/** Cap on the left gutter (high enough that the equal-gap layout stays symmetric). */
+/** Cap on the left gutter so an extremely wide terminal still centers. */
 const LEFT_PAD_MAX = 512;
 
-/** Reading-measure layout shared by the feed and the editor box. */
 /**
- * Centered reading-measure layout tuned to `maxMeasure`. The left gutter is a
- * fraction of the spare width (0.5 = equal gaps both sides); it stays 0 when
- * there is no spare, so narrow terminals fill as before.
+ * Centered reading measure. The gutter stays 0 when there is no spare width,
+ * so narrow terminals fill as before.
  */
-export function centeredLayout(width: number, maxMeasure: number): { measure: number; leftPad: number } {
-  const measure = Math.max(12, Math.min(width - 4, maxMeasure));
+export function readingLayout(width: number): { measure: number; leftPad: number } {
+  const measure = Math.max(12, Math.min(width - 4, MAX_READING_MEASURE));
   const spare = Math.max(0, width - 4 - measure);
   const leftPad = Math.min(LEFT_PAD_MAX, Math.floor(spare * LEFT_PAD_RATIO));
   return { measure, leftPad };
 }
 
-export function readingLayout(width: number): { measure: number; leftPad: number } {
-  return centeredLayout(width, MAX_READING_MEASURE);
-}
-
 /**
- * The page shared by the header, the feed, and the prompt on a wide terminal.
- * `left` is the column where that page starts. `width` is the page width.
- * `measure` is the prose wrap, shared by entries and the text inside the prompt.
- * On a narrow terminal `active` is false and the screen stays full-bleed.
+ * Where a column-aligned box would sit. The prompt itself stays full width.
+ * Tests use this to find the entry column. On a narrow terminal `active` is false.
  */
 export interface ReadingFrame {
   active: boolean;
@@ -45,13 +37,13 @@ export interface ReadingFrame {
 
 export function readingFrame(width: number): ReadingFrame {
   const { measure, leftPad } = readingLayout(width);
-  if (leftPad === 0) {
+  // "│  > " is 5 cols. The feed text starts at leftPad + 2, so the border
+  // sits 3 columns left of the gutter. Below that, keep the full-bleed box.
+  if (leftPad < 3) {
     return { active: false, left: 0, width, measure };
   }
-  // "│  > " is 5 cols and "  │" is 3, so the box is measure + 8.
-  // Shift it left by 3 so the typed text starts on the same column as the entry text.
-  const frameWidth = Math.min(width, measure + 8);
-  const left = Math.max(0, Math.min(leftPad + 2 - 5, width - frameWidth));
+  const left = leftPad - 3;
+  const frameWidth = Math.min(width - left, measure + 8);
   return { active: true, left, width: frameWidth, measure };
 }
 
@@ -172,12 +164,7 @@ export class JournalFeed implements Component {
     return out;
   }
 
-  /**
-   * Resolve the reading measure and a left gutter that grows with the spare
-   * width. `LEFT_PAD_RATIO` controls the gutter: 0.5 centers the column with
-   * equal gaps on both sides; < 0.5 keeps it left-of-center. `leftPad` stays 0
-   * when there is no spare, so narrow terminals are unchanged.
-   */
+  /** Centered reading measure. Narrow terminals stay full-bleed. */
   private layoutFor(width: number): { measure: number; leftPad: number } {
     return readingLayout(width);
   }

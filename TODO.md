@@ -24,5 +24,8 @@ Ideas parked for post-v1 iterations:
 - [ ] **Agent skill file:** Ship a ready-to-install `eko` skill so coding/personal agents automatically know how to query and analyze your journals.
 - [x] **Past days are read-only:** Any day other than today refuses new entries, in-place edits, labels, and new roots. Slash commands and `/tree` branch switching still work. No config toggle.
 
+## Wide terminals
+- [ ] **Left-weighted entry column:** On a wide monitor, keep the 84-column measure but place it left of center: a minimum gutter of about 6 columns, then about a fifth of the spare width, so the prose eases inward without sitting in the middle. Header, footer, and the prompt stay full width. Parked after trying it — the in-between position felt neither left nor centered. The current layout centers the entries.
+
 ## Watchlist / Areas to Keep an Eye On
 - [ ] **Raw JSONL `revises` & side-branch handling by LLM agents:** Revisions are currently append-only sibling nodes (`revises: <id>`). `eko read` already resolves only the active branch, and modern agents generally understand `revises` in raw `.jsonl`, but watch for any double-counting or confusion when agents read raw files directly. If needed later: drop an `AGENTS.md` hint in `journalDir`, make `e` rewrite in-place, or add a `/compact` command.
