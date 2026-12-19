@@ -140,7 +140,7 @@ export class JournalFeed implements Component {
       return " ".repeat(pad) + styled;
     };
 
-    const tagline = "A journal that gets out of your way.";
+    const tagline = "A calm captain's log for interstitial journaling.";
     const metaParts: string[] = [];
     if (this.options.version) metaParts.push(`v${this.options.version.replace(/^v/, "")}`);
     metaParts.push(formatDayLabel(this.session.date));

@@ -100,7 +100,7 @@ export class EkoApp {
   }
 
   start(): void {
-    this.terminal.setTitle("◉ eko");
+    this.terminal.setTitle("eko");
     this.tui.start();
     this.terminal.setProgramStatus({ state: "idle", app: "eko" });
 

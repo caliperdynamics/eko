@@ -11,10 +11,11 @@ const RESET = "\x1b[0m";
 type Rgba = readonly [number, number, number, number];
 type Rgb = readonly [number, number, number];
 
-// Exact 7B (Dithered Halos) logo spec — matches eko-logo.png pixel-for-pixel.
-const PAPER: Rgb = [244, 244, 244]; // #f4f4f4 --paper (solid center orb & wordmark)
-const MID: Rgb = [224, 224, 224];   // #e0e0e0 (50% checkerboard halo)
-const OUTER: Rgb = [168, 168, 168]; // #a8a8a8 (25% sparse-dot halo)
+// 7B (Dithered Halos) logo spec, rendered in subdued grays so it reads quietly
+// against the dark terminal field instead of a bright white beacon.
+const PAPER: Rgb = [189, 189, 189]; // #bdbdbd --link-underline (solid center orb & wordmark, dimmed)
+const MID: Rgb = [138, 138, 138];   // #8a8a8a --ink-mute (50% checkerboard halo, dimmed)
+const OUTER: Rgb = [90, 90, 90];    // #5a5a5a (25% sparse-dot halo, dimmed)
 const CLEAR: Rgba = [0, 0, 0, 0];
 
 // Tight odd-centered 25x25 active bounds of the 7B logo (r <= 12.6, center 12).
