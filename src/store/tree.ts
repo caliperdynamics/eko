@@ -12,6 +12,52 @@ export function generateId(): string {
   return crypto.randomBytes(4).toString("hex");
 }
 
+/** A still-open ancestor branch point in the flattened tree gutter. */
+interface TreeGutter {
+  position: number; // display indent level where the ancestor connector was drawn
+  show: boolean;    // true = draw "│" (that ancestor has more siblings below)
+}
+
+/**
+ * Pi-style tree prefix. Single-child chains stay flat; indentation and
+ * connectors appear only where the tree actually branches (a parent with
+ * more than one child, plus one extra level of visual grouping right after
+ * a branch point). Mirrors pi's `flattenTree` indentation rules.
+ */
+function buildTreePrefix(
+  displayIndent: number,
+  showConnector: boolean,
+  isLast: boolean,
+  gutters: TreeGutter[],
+): string {
+  let connector = "";
+  if (showConnector) {
+    connector = isLast ? "└─ " : "├─ ";
+  }
+  const connectorPosition = connector ? displayIndent - 1 : -1;
+  const totalChars = displayIndent * 3;
+  const chars: string[] = [];
+  for (let i = 0; i < totalChars; i++) {
+    const level = Math.floor(i / 3);
+    const pos = i % 3;
+    const gutter = gutters.find((g) => g.position === level);
+    if (gutter) {
+      chars.push(pos === 0 && gutter.show ? "│" : " ");
+    } else if (connector && level === connectorPosition) {
+      if (pos === 0) {
+        chars.push(isLast ? "└" : "├");
+      } else if (pos === 1) {
+        chars.push("─");
+      } else {
+        chars.push(" ");
+      }
+    } else {
+      chars.push(" ");
+    }
+  }
+  return chars.join("");
+}
+
 export class JournalTree {
   readonly nodes = new Map<string, EntryNode>();
   readonly roots: EntryNode[] = [];
@@ -125,51 +171,67 @@ export class JournalTree {
   }
 
   /**
-   * Flattens the tree in depth-first order with Pi-style tree connectors.
+   * Flattens the tree in depth-first order with Pi-style tree connectors:
+   * single-child chains stay flat, and indentation/connectors appear only
+   * where the tree actually branches.
    */
   flatten(): FlatTreeRow[] {
     const rows: FlatTreeRow[] = [];
     const activeIds = this.getActiveBranchIds();
+    const multipleRoots = this.roots.length > 1;
 
-    const visit = (
-      node: EntryNode,
-      depth: number,
-      ancestorHasMore: boolean[],
-      isLast: boolean,
-      isRoot: boolean,
-    ): void => {
-      let prefix = "";
-      if (!isRoot) {
-        for (let i = 0; i < ancestorHasMore.length; i++) {
-          prefix += ancestorHasMore[i] ? "│  " : "   ";
-        }
-        prefix += isLast ? "└─ " : "├─ ";
-      } else if (this.roots.length > 1) {
-        prefix = isLast ? "└─ " : "├─ ";
-      }
+    type StackItem = [EntryNode, number, boolean, boolean, boolean, TreeGutter[], boolean];
+    const stack: StackItem[] = [];
 
+    // Push roots in reverse so they pop in order. With multiple roots they are
+    // treated as children of a virtual branching root (pi's isVirtualRootChild).
+    for (let i = this.roots.length - 1; i >= 0; i--) {
+      const isLast = i === this.roots.length - 1;
+      stack.push([this.roots[i], multipleRoots ? 1 : 0, multipleRoots, multipleRoots, isLast, [], multipleRoots]);
+    }
+
+    while (stack.length > 0) {
+      const [node, indent, justBranched, showConnector, isLast, gutters, isVirtualRootChild] = stack.pop()!;
+
+      const displayIndent = multipleRoots ? Math.max(0, indent - 1) : indent;
       rows.push({
         node,
-        depth,
-        prefix,
+        depth: indent,
+        prefix: buildTreePrefix(
+          displayIndent,
+          showConnector && !isVirtualRootChild,
+          isLast,
+          gutters,
+        ),
         isOnActiveBranch: activeIds.has(node.entry.id),
         isActiveLeaf: node.entry.id === this.activeLeafId,
       });
 
-      const nextAncestors = isRoot
-        ? this.roots.length > 1
-          ? [!isLast]
-          : []
-        : [...ancestorHasMore, !isLast];
+      const children = node.children;
+      const multipleChildren = children.length > 1;
 
-      for (let i = 0; i < node.children.length; i++) {
-        const child = node.children[i];
-        visit(child, depth + 1, nextAncestors, i === node.children.length - 1, false);
+      // pi's rule: flat for single-child chains; +1 at a branch point, and one
+      // extra level after a branch for visual grouping of the subtree.
+      let childIndent: number;
+      if (multipleChildren) {
+        childIndent = indent + 1;
+      } else if (justBranched && indent > 0) {
+        childIndent = indent + 1;
+      } else {
+        childIndent = indent;
       }
-    };
 
-    for (let i = 0; i < this.roots.length; i++) {
-      visit(this.roots[i], 0, [], i === this.roots.length - 1, true);
+      const connectorDisplayed = showConnector && !isVirtualRootChild;
+      const currentDisplayIndent = multipleRoots ? Math.max(0, indent - 1) : indent;
+      const connectorPosition = Math.max(0, currentDisplayIndent - 1);
+      const childGutters: TreeGutter[] = connectorDisplayed
+        ? [...gutters, { position: connectorPosition, show: !isLast }]
+        : gutters;
+
+      for (let i = children.length - 1; i >= 0; i--) {
+        const childIsLast = i === children.length - 1;
+        stack.push([children[i], childIndent, multipleChildren, multipleChildren, childIsLast, childGutters, false]);
+      }
     }
 
     return rows;

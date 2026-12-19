@@ -12,6 +12,7 @@ import {
   saveConfig,
 } from "../config.js";
 import { DaySession, listDaySummaries } from "../store/day-session.js";
+import { JournalTree } from "../store/tree.js";
 import { JournalEditor } from "../tui/editor.js";
 import { JournalFeed } from "../tui/feed.js";
 import { FooterBar } from "../tui/footer.js";
@@ -62,6 +63,36 @@ describe("time & tag utilities", () => {
 });
 
 describe("DaySession & Pi-style JSONL tree", () => {
+  it("flattens the tree Pi-style: single-child chains stay flat, branches indent", () => {
+    const mk = (id: string, parentId: string | null, text: string) => ({
+      type: "entry" as const,
+      id,
+      parentId,
+      ts: new Date(2026, 11, 17, 9, 0, 0).toISOString(),
+      text,
+      tags: [] as string[],
+    });
+
+    // Linear chain -> every row stays flat (no growing indentation)
+    const chain = new JournalTree();
+    for (const r of [mk("a", null, "a"), mk("b", "a", "b"), mk("c", "b", "c")]) {
+      chain.applyRecord(r);
+    }
+    const chainRows = chain.flatten();
+    assert.ok(chainRows.every((r) => r.prefix === ""), "linear chain should stay flat");
+    assert.equal(chainRows[chainRows.length - 1].isActiveLeaf, true);
+
+    // Branch -> children get connectors; a single continuation after a branch is
+    // indented once more (pi's visual grouping) but never staircases past that.
+    const br = new JournalTree();
+    for (const r of [mk("a", null, "a"), mk("b", "a", "b"), mk("d", "a", "d"), mk("e", "d", "e")]) {
+      br.applyRecord(r);
+    }
+    assert.deepEqual(
+      br.flatten().map((r) => r.prefix),
+      ["", "├─ ", "└─ ", "      "],
+    );
+  });
   it("auto-creates YYYY-MM-DD.jsonl, edits in place with ordered history, branches, labels, and reloads cleanly", () => {
     const dir = makeTempDir("store");
     try {
