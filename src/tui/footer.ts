@@ -1,5 +1,6 @@
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { shortenHomePath } from "../config.js";
+import { readingFrame } from "./feed.js";
 import { theme } from "./theme.js";
 
 export interface StatusNotice {
@@ -35,6 +36,8 @@ export class FooterBar implements Component {
   }
 
   render(width: number): readonly string[] {
+    const frame = readingFrame(width);
+    const inner = frame.active ? frame.width : width;
     let left: string;
     if (this.notice) {
       const styler =
@@ -61,9 +64,10 @@ export class FooterBar implements Component {
     const leftW = visibleWidth(left);
     const rightW = visibleWidth(right);
 
-    if (leftW + rightW + 2 <= width) {
-      return [left + " ".repeat(width - leftW - rightW) + right];
-    }
-    return [truncateToWidth(left, width)];
+    const line =
+      leftW + rightW + 2 <= inner
+        ? left + " ".repeat(inner - leftW - rightW) + right
+        : truncateToWidth(left, inner);
+    return [frame.active ? " ".repeat(frame.left) + line : line];
   }
 }

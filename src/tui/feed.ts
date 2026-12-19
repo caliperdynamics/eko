@@ -30,6 +30,31 @@ export function readingLayout(width: number): { measure: number; leftPad: number
   return centeredLayout(width, MAX_READING_MEASURE);
 }
 
+/**
+ * The page shared by the header, the feed, and the prompt on a wide terminal.
+ * `left` is the column where that page starts. `width` is the page width.
+ * `measure` is the prose wrap, shared by entries and the text inside the prompt.
+ * On a narrow terminal `active` is false and the screen stays full-bleed.
+ */
+export interface ReadingFrame {
+  active: boolean;
+  left: number;
+  width: number;
+  measure: number;
+}
+
+export function readingFrame(width: number): ReadingFrame {
+  const { measure, leftPad } = readingLayout(width);
+  if (leftPad === 0) {
+    return { active: false, left: 0, width, measure };
+  }
+  // "│  > " is 5 cols and "  │" is 3, so the box is measure + 8.
+  // Shift it left by 3 so the typed text starts on the same column as the entry text.
+  const frameWidth = Math.min(width, measure + 8);
+  const left = Math.max(0, Math.min(leftPad + 2 - 5, width - frameWidth));
+  return { active: true, left, width: frameWidth, measure };
+}
+
 interface EntryCacheItem {
   width: number;
   label?: string;

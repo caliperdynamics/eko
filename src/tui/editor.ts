@@ -12,6 +12,7 @@ import {
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { formatTimeHHMM } from "../utils/time.js";
+import { readingFrame } from "./feed.js";
 import { caliper, editorTheme, theme } from "./theme.js";
 
 const TOP_BORDER_SENTINEL = "__EKO_TOP_BORDER__";
@@ -225,10 +226,26 @@ export class JournalEditor extends Editor {
     return leftCorner + frame("─".repeat(fill)) + scrollNote + rightCorner;
   }
 
+  /**
+   * Narrow terminals keep a 1-column outer margin and a full-bleed box.
+   * Wide terminals place the box on the same page as the header and the entries,
+   * and wrap the typed text at the same measure as the feed.
+   */
+  private frameFor(width: number): { left: number; boxWidth: number; innerWidth: number } {
+    const frame = readingFrame(width);
+    if (!frame.active) {
+      const boxWidth = Math.max(24, width - 2);
+      return { left: 1, boxWidth, innerWidth: Math.max(10, boxWidth - 8) };
+    }
+    const boxWidth = Math.max(24, frame.width);
+    return { left: frame.left, boxWidth, innerWidth: Math.max(10, boxWidth - 8) };
+  }
+
   override render(width: number): string[] {
-    const margin = " ";
-    const boxWidth = Math.max(24, width - 2); // 1-col left + 1-col right outer margin
-    const innerWidth = Math.max(10, boxWidth - 8); // "│  > " (5) + "  │" (3)
+    const geo = this.frameFor(width);
+    const pad = " ".repeat(geo.left);
+    const boxWidth = geo.boxWidth;
+    const innerWidth = geo.innerWidth;
 
     const raw = super.render(innerWidth);
     const topIdx = raw.indexOf(TOP_BORDER_SENTINEL);
@@ -241,11 +258,11 @@ export class JournalEditor extends Editor {
     const frame = this.getFrameColor();
     const bodyLines = raw.slice(topIdx + 1, bottomIdx);
     const autocompleteLines = raw.slice(bottomIdx + 1);
-    const emptyInnerRow = `${margin}${frame("│")}${" ".repeat(boxWidth - 2)}${frame("│")}`;
+    const emptyInnerRow = `${pad}${frame("│")}${" ".repeat(boxWidth - 2)}${frame("│")}`;
 
     const out: string[] = [
       "", // breathing room separating entries from the CRT input box
-      margin + this.buildBoxTopBorder(boxWidth),
+      pad + this.buildBoxTopBorder(boxWidth),
       emptyInnerRow,
     ];
 
@@ -260,15 +277,15 @@ export class JournalEditor extends Editor {
         i === 0 ? `${frame("│")}  ${promptGlyph} ` : `${frame("│")}    `;
       const rightSuffix = `  ${frame("│")}`;
       const shown = this.isPastDay && !this.reviseState ? caliper.inkMute(line) : line;
-      out.push(margin + leftPrefix + shown + rightSuffix);
+      out.push(pad + leftPrefix + shown + rightSuffix);
     }
 
     out.push(emptyInnerRow);
-    out.push(margin + this.buildBoxBottomBorder(boxWidth));
+    out.push(pad + this.buildBoxBottomBorder(boxWidth));
 
     if (autocompleteLines.length > 0) {
       for (const acLine of autocompleteLines) {
-        out.push(`${margin}  ${acLine}`);
+        out.push(`${pad}  ${acLine}`);
       }
     } else {
       out.push(""); // breathing room above footer
@@ -278,14 +295,13 @@ export class JournalEditor extends Editor {
   }
 
   override handleMouse(event: TuiMouseEvent): ReturnType<Editor["handleMouse"]> {
-    const boxWidth = Math.max(24, event.width - 2);
-    const innerWidth = Math.max(10, boxWidth - 8);
-    // Offset by 2 rows (outer blank + top inner padding) and 6 cols (" " margin + "│  > ")
+    const geo = this.frameFor(event.width);
+    // Offset by 2 rows (outer blank + top inner padding) and the "│  > " prompt.
     return super.handleMouse({
       ...event,
-      x: Math.max(0, event.x - 6),
+      x: Math.max(0, event.x - (geo.left + 5)),
       y: event.y - 2,
-      width: innerWidth,
+      width: geo.innerWidth,
     });
   }
 }

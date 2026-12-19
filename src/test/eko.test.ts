@@ -14,7 +14,7 @@ import {
 import { DaySession, listDaySummaries } from "../store/day-session.js";
 import { JournalTree } from "../store/tree.js";
 import { JournalEditor } from "../tui/editor.js";
-import { JournalFeed } from "../tui/feed.js";
+import { JournalFeed, readingFrame } from "../tui/feed.js";
 import { FooterBar } from "../tui/footer.js";
 import { HeaderBar } from "../tui/header.js";
 import { DirOverlay } from "../tui/overlays/dir-overlay.js";
@@ -622,6 +622,64 @@ describe("TUI components & overlays", () => {
       assert.equal(writeBlocked, 3);
       tree.handleInput("\r");
       assert.equal(typeof selected, "string");
+      session.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("puts the header, entries, and prompt on one page when the terminal is wide", () => {
+    const dir = makeTempDir("wide-page");
+    try {
+      const width = 160;
+      const frame = readingFrame(width);
+      assert.equal(frame.active, true);
+
+      const session = DaySession.openOrCreate(dir, "2026-12-17");
+      session.appendEntry("Morning coffee on a wide screen", new Date(2026, 11, 17, 9, 14, 0));
+      const feed = new JournalFeed(session, false);
+      const header = new HeaderBar(session, "2026-12-17", false);
+      const footer = new FooterBar(dir, false);
+      const fakeTui = {
+        terminal: { rows: 24, columns: width },
+        requestRender() {},
+      } as unknown as import("@earendil-works/pi-tui").TUI;
+      const editor = new JournalEditor(fakeTui, [{ name: "tree", description: "Tree" }]);
+      editor.setText("writing at the same measure");
+
+      const startOf = (line: string) => {
+        const plain = stripTerminalSequences(line);
+        const idx = plain.search(/\S/);
+        return idx === -1 ? plain.length : idx;
+      };
+
+      const rule = header.render(width)[1];
+      const border = editor.render(width).find((l) => stripTerminalSequences(l).includes("┌"));
+      const entry = feed.render(width).find((l) => stripTerminalSequences(l).includes("Morning coffee"));
+      assert.ok(border);
+      assert.ok(entry);
+      assert.equal(startOf(rule), frame.left);
+      assert.equal(startOf(border), frame.left);
+      assert.equal(stripTerminalSequences(rule).trimEnd().length, frame.left + frame.width);
+      assert.equal(startOf(entry), frame.left + 5);
+
+      const prompt = editor
+        .render(width)
+        .find((l) => stripTerminalSequences(l).includes("writing at the same measure"));
+      assert.ok(prompt);
+      const promptPlain = stripTerminalSequences(prompt);
+      const typedAt = promptPlain.indexOf("writing at the same measure");
+      assert.equal(typedAt, frame.left + 5);
+
+      const footerPlain = stripTerminalSequences(footer.render(width)[0]);
+      assert.equal(startOf(footer.render(width)[0]), frame.left + 1);
+      assert.ok(footerPlain.trimEnd().length <= frame.left + frame.width);
+
+      const narrow = readingFrame(80);
+      assert.equal(narrow.active, false);
+      const narrowRule = stripTerminalSequences(header.render(80)[1]);
+      assert.equal(narrowRule.length, 80);
+
       session.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
