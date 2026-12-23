@@ -1,3 +1,4 @@
+use crate::recovery::{Deleted, Draft};
 use crate::{config::*, store::*, view};
 use anyhow::{Context, Result, ensure};
 use crossterm::{
@@ -16,6 +17,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+use tui_textarea::CursorMove;
 use tui_textarea::TextArea;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -25,6 +27,7 @@ pub enum Mode {
     Dir,
     Help,
     Archive,
+    Trash,
     Tree,
     Filter,
     Label,
@@ -32,7 +35,7 @@ pub enum Mode {
 }
 use Mode::*;
 pub type Command = (&'static str, &'static str);
-const COMMANDS: [Command; 11] = [
+const COMMANDS: [Command; 12] = [
     (
         "tree",
         "Navigate, branch, edit, or label entries in this day",
@@ -46,6 +49,7 @@ const COMMANDS: [Command; 11] = [
         "dir",
         "Change journal directory and move all daily journals",
     ),
+    ("trash", "Restore entries deleted in the last 30 days"),
     ("help", "Show commands and the current version"),
     ("tutorial", "Replay the first-run tutorial (dev only)"),
     ("reload", "Reload eko in-place with latest build (dev only)"),
@@ -58,6 +62,8 @@ pub struct App {
     pub dev: bool,
     pub mode: Mode,
     carried: Option<String>,
+    recovery: Draft,
+    pub trash: Vec<Deleted>,
     pub editor: TextArea<'static>,
     pub input: TextArea<'static>,
     pub edit: V,
@@ -94,6 +100,8 @@ impl App {
             dev,
             mode: Tutorial(0),
             carried: None,
+            recovery: Draft::default(),
+            trash: vec![],
             editor: field(""),
             input: field(""),
             edit: V::Null,
@@ -118,6 +126,102 @@ impl App {
             a.open(&today())?
         }
         Ok(a)
+    }
+    fn checkpoint(&mut self) -> Result<()> {
+        if self.dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        let text = self.carried.clone().unwrap_or_else(|| self.draft());
+        if self.edit.is_null() && (text.is_empty() || text.trim_start().starts_with('/')) {
+            return self.recovery.save(V::Null);
+        }
+        let (row, col) = if self.carried.is_some() {
+            (usize::MAX, usize::MAX)
+        } else {
+            self.editor.cursor()
+        };
+        let d = if self.edit.is_null() {
+            &self.current
+        } else {
+            &self.day.date
+        };
+        self.recovery.save(json!({
+            "date":d,"text":text,"row":row,"col":col,"edit":self.edit,
+            "journal":self.dir,"source":self.day.date,"createdAt":self.day.header["createdAt"]
+        }))
+    }
+
+    fn recover(&mut self, preferred: Option<&str>) -> Result<()> {
+        if self.dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        let Some(state) = self.recovery.claim(preferred)? else {
+            return Ok(());
+        };
+        if state["journal"].as_str() != self.dir.to_str() {
+            // /dir moves the original day files unchanged. A different
+            // journal configured by hand should never inherit a draft.
+            let source = Day::load(&self.dir, strval(&state["source"]))?;
+            ensure!(
+                source.header["createdAt"] == state["createdAt"],
+                "Draft belongs to a different journal"
+            );
+        }
+        let text = strval(&state["text"]);
+        let d = strval(&state["date"]);
+        let original = &state["edit"];
+        let mut notice = "Draft recovered";
+        if !original.is_null() {
+            let day = Day::load(&self.dir, d)?;
+            let key = strval(&original["id"]);
+            if let Some(&i) = day.positions.get(key)
+                && day.entries[i] == *original
+            {
+                self.current = d.into();
+                self.day = day;
+                self.edit = original.clone();
+                notice = "Unfinished edit recovered";
+            } else if day
+                .positions
+                .get(key)
+                .is_some_and(|&i| day.entries[i]["text"] == text.trim_end())
+            {
+                return self.recovery.save(V::Null);
+            } else {
+                notice = "Original changed · recovered as a new draft";
+            }
+        } else {
+            if self
+                .recovery
+                .id()
+                .is_some_and(|id| self.day.positions.contains_key(id))
+            {
+                return self.recovery.save(V::Null);
+            }
+            // Keep the original date until Enter can write continuedFrom.
+            if d < self.current.as_str()
+                && let Ok(day) = Day::load(&self.dir, d)
+            {
+                if self
+                    .recovery
+                    .id()
+                    .is_some_and(|id| day.positions.contains_key(id))
+                {
+                    return self.recovery.save(V::Null);
+                }
+                self.day = day;
+                self.current = d.into()
+            }
+        }
+        self.editor = field(text);
+        if let (Ok(row), Ok(col)) = (
+            u16::try_from(state["row"].as_u64().unwrap_or(u64::MAX)),
+            u16::try_from(state["col"].as_u64().unwrap_or(u64::MAX)),
+        ) {
+            self.editor.move_cursor(CursorMove::Jump(row, col));
+        }
+        self.notice = notice.into();
+        Ok(())
     }
     pub fn past(&self) -> bool {
         self.day.date != self.current
@@ -175,6 +279,10 @@ impl App {
                     .iter()
                     .position(|(i, _)| self.day.entries[*i]["id"] == self.day.leaf)
                     .unwrap_or(0)
+            }
+            "trash" => {
+                self.trash = Deleted::list()?;
+                self.mode = Trash;
             }
             "archive" | "open" => {
                 self.archive.clear();
@@ -328,7 +436,11 @@ impl App {
                     "file": format!("{}.jsonl", self.day.date)
                 })
             });
-            self.day = update(&self.dir, &now, Op::Append(s), cont)?;
+            let op = match self.recovery.id() {
+                Some(id) => Op::Commit(s, id),
+                None => Op::Append(s),
+            };
+            self.day = update(&self.dir, &now, op, cont)?;
             self.current = now;
             self.history.push(s.into());
             self.history_pos = self.history.len();
@@ -404,6 +516,10 @@ impl App {
                     self.mode = Tree;
                     self.filter.clear()
                 }
+                Trash => {
+                    self.trash.clear();
+                    self.mode = Write
+                }
                 Label | Delete => self.mode = Tree,
                 _ => self.mode = Write,
             }
@@ -421,7 +537,7 @@ impl App {
                 Enter | Char('q') => self.mode = Write,
                 Up | PageUp => self.selected = self.selected.saturating_sub(1),
                 Down | PageDown => {
-                    self.selected = (self.selected + 1).min(if self.dev { 18 } else { 16 })
+                    self.selected = (self.selected + 1).min(if self.dev { 19 } else { 17 })
                 }
                 _ => {}
             },
@@ -434,14 +550,21 @@ impl App {
                         Op::Label(key, &input)
                     };
                     self.day = update(&self.dir, &self.day.date, op, None)?;
+                    if self.mode == Delete {
+                        self.notice = "Moved to /trash · recoverable for 30 days".into();
+                        self.cache.clear();
+                    }
+                    self.target = V::Null;
                     self.mode = Tree;
                     self.selected = self.selected.min(self.tree_rows().len().saturating_sub(1));
                 } else if self.mode == Label {
                     self.input.input(k);
                 }
             }
-            Archive | Tree | Filter => {
-                let len = if self.mode == Archive {
+            Archive | Tree | Filter | Trash => {
+                let len = if self.mode == Trash {
+                    self.trash.len()
+                } else if self.mode == Archive {
                     self.archive_rows().len()
                 } else {
                     self.tree_rows().len()
@@ -462,6 +585,17 @@ impl App {
                         .selected
                         .saturating_add_signed(delta)
                         .min(len.saturating_sub(1))
+                } else if self.mode == Trash {
+                    if enter && let Some(item) = self.trash.get(self.selected) {
+                        let restored = update(&self.dir, item.day(), Op::Restore(item), None)?;
+                        self.notice = format!("Restored to {}", item.day());
+                        if restored.date == self.day.date {
+                            self.day = restored;
+                            self.cache.clear()
+                        }
+                        self.trash.clear();
+                        self.mode = Write;
+                    }
                 } else if self.mode == Archive {
                     if enter {
                         if let Some((d, _)) = self.archive_rows().get(self.selected) {
@@ -693,6 +827,7 @@ fn interactive(app: &mut App) -> Result<()> {
     let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut watch = Watch::default();
     let mut fallback = Instant::now();
+    let mut cleanup = Instant::now();
     let mut clock = Instant::now();
     let mut minute = stamp();
     let mut dirty = true;
@@ -706,11 +841,42 @@ fn interactive(app: &mut App) -> Result<()> {
             if let Err(e) = app.event(event::read()?) {
                 app.notice = e.to_string()
             }
+            if let Err(e) = app.checkpoint() {
+                app.notice = format!("Draft recovery unavailable · {e}")
+            }
             dirty = true;
             notice = Instant::now()
         }
         if clock.elapsed() >= Duration::from_millis(250) {
             clock = Instant::now();
+            if let Err(e) = app.recovery.flush() {
+                app.notice = format!("Draft sync failed · {e}");
+                dirty = true;
+            }
+            if cleanup.elapsed() >= Duration::from_secs(3600) {
+                cleanup = Instant::now();
+                match Deleted::list() {
+                    Ok(list) if app.mode == Trash => {
+                        // Don't move the selection under an imminent Enter.
+                        let selected = app.trash.get(app.selected).map(|i| &i.data);
+                        let index = list.iter().position(|i| Some(&i.data) == selected);
+                        let had_selection = selected.is_some();
+                        app.trash = list;
+                        if had_selection && index.is_none() {
+                            app.mode = Write;
+                            app.trash.clear();
+                            app.notice = "Trash entry no longer available".into()
+                        }
+                        app.selected = index.unwrap_or(0);
+                        dirty = true
+                    }
+                    Err(e) => {
+                        app.notice = format!("Trash cleanup failed · {e}");
+                        dirty = true
+                    }
+                    _ => {}
+                }
+            }
             if notice.elapsed() > Duration::from_secs(4) && !app.notice.is_empty() {
                 app.notice.clear();
                 dirty = true
@@ -753,17 +919,26 @@ pub fn run(dev: bool) -> Result<()> {
         }
     }
     let mut app = App::new(dev)?;
+    if let Err(e) = Deleted::list() {
+        app.notice = format!("Trash unavailable · {e}")
+    }
     let path = std::env::var_os("EKO_RUST_RELOAD").map(PathBuf::from);
     if dev
         && let Some(ref p) = path
         && p.metadata()?.len() > 0
     {
         let state: V = serde_json::from_slice(&fs::read(p)?)?;
+        if let Some(id) = state["draftId"].as_str() {
+            app.recovery.claim(Some(id))?;
+        }
         app.open(strval(&state["date"]))?;
         app.carried = state["carried"].as_str().map(str::to_owned);
         app.current = strval(&state["current"]).into();
         app.editor = field(strval(&state["draft"]));
         app.edit = state["edit"].clone();
+    } else if let Err(e) = app.recover(None) {
+        app.notice = format!("Cannot recover draft · {e}");
+        app.recovery = Draft::default()
     }
     interactive(&mut app)?;
     if app.reload {
@@ -771,7 +946,7 @@ pub fn run(dev: bool) -> Result<()> {
         fs::write(
             p,
             serde_json::to_vec(
-                &json!({"date":app.day.date,"current":app.current,"carried":app.carried,"draft":app.draft(),"edit":app.edit}),
+                &json!({"draftId":app.recovery.id(),"date":app.day.date,"current":app.current,"carried":app.carried,"draft":app.draft(),"edit":app.edit}),
             )?,
         )?;
         std::process::exit(75)
@@ -967,6 +1142,190 @@ mod tests {
         })
     }
     #[test]
+    fn draft_sessions() {
+        isolated("draft_sessions", || {
+            let mut a = setup()?;
+            a.editor = field("hello\n世界");
+            a.editor.move_cursor(CursorMove::Jump(1, 1));
+            a.checkpoint()?;
+            a.recovery.flush()?;
+            let mut b = App::new(false)?;
+            b.recover(None)?;
+            assert_eq!(b.draft(), "");
+            b.editor = field("concurrent");
+            b.checkpoint()?;
+            drop(a);
+            let mut c = App::new(false)?;
+            c.recover(None)?;
+            assert_eq!(c.draft(), "hello\n世界");
+            assert_eq!(c.editor.cursor(), (1, 1));
+            c.save()?;
+            // Simulate an exit after the journal commit but before cleanup.
+            drop(c);
+            let mut d = App::new(false)?;
+            d.recover(None)?;
+            assert_eq!(d.draft(), "");
+            assert_eq!(d.day.entries.len(), 1);
+            drop(b);
+            d.recover(None)?;
+            assert_eq!(d.draft(), "concurrent");
+            d.key(KeyEvent::new(Char('c'), M::CONTROL))?;
+            d.checkpoint()?;
+            drop(d);
+            assert!(Draft::default().claim(None)?.is_none());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn draft_midnight() {
+        isolated("draft_midnight", || {
+            let mut a = setup()?;
+            let d = yesterday(&mut a)?;
+            a.editor = field("continued");
+            a.checkpoint()?;
+            drop(a);
+            let mut b = App::new(false)?;
+            b.recover(None)?;
+            assert_eq!(b.day.date, d);
+            b.save()?;
+            assert_eq!(b.day.header["continuedFrom"]["date"], d);
+            assert_eq!(b.day.entries[0]["text"], "continued");
+            Ok(())
+        })
+    }
+    #[test]
+    fn restore_tree() {
+        isolated("restore_tree", || {
+            let mut a = setup()?;
+            for s in ["A", "B", "C"] {
+                write(&mut a, s)?
+            }
+            a.edit = a.day.entries[1].clone();
+            write(&mut a, "revised #tag")?;
+            let b = a.day.entries[1].clone();
+            let key = strval(&b["id"]);
+            update(&a.dir, &today(), Op::Label(key, "idea"), None)?;
+            update(&a.dir, &today(), Op::Cursor(key), None)?;
+            let branch = update(&a.dir, &today(), Op::Append("D"), None)?;
+            let after = update(&a.dir, &today(), Op::Delete(key, &b), None)?;
+            assert!(!String::from_utf8_lossy(&after.raw).contains("revised"));
+            assert_eq!(after.entries[1]["parentId"], after.entries[0]["id"]);
+            let later = update(&a.dir, &today(), Op::Append("E"), None)?;
+            a.command("trash")?;
+            assert_eq!(a.trash.len(), 1);
+            a.key(KeyEvent::new(Enter, M::NONE))?;
+            let restored = Day::load(&a.dir, &today())?;
+            assert_eq!(&restored.entries[..4], branch.entries);
+            assert_eq!(restored.labels, branch.labels);
+            assert_eq!(restored.leaf, later.leaf);
+            assert_eq!(restored.entries[4], later.entries[3]);
+            assert!(Deleted::list()?.is_empty());
+            assert_eq!(restored.active(), vec![0, 1, 3, 4]);
+            Ok(())
+        })
+    }
+    #[test]
+    fn trash_past_day() {
+        isolated("trash_past_day", || {
+            let mut a = setup()?;
+            let d = yesterday(&mut a)?;
+            let item = Deleted::backup(&a.day, &a.day.entries[0])?;
+            let path = a.dir.join(format!("{d}.jsonl"));
+            fs::write(&path, format!("{}\n", a.day.header))?;
+            a.open(&today())?;
+            a.command("trash")?;
+            a.key(KeyEvent::new(Enter, M::NONE))?;
+            assert_eq!(a.day.date, today());
+            assert_eq!(Day::load(&a.dir, &d)?.entries[0]["text"], "yesterday");
+            assert!(update(&a.dir, &d, Op::Restore(&item), None).is_err());
+            assert!(update(&a.dir, &d, Op::Append("no"), None).is_err());
+            Ok(())
+        })
+    }
+    #[test]
+    fn trash_retention() {
+        isolated("trash_retention", || {
+            let mut a = setup()?;
+            write(&mut a, "private")?;
+            let e = &a.day.entries[0];
+            let d = update(&a.dir, &today(), Op::Delete(strval(&e["id"]), e), None)?;
+            let root = config_path()?.with_file_name("config.json.recovery");
+            let path = fs::read_dir(root)?
+                .filter_map(|f| f.ok())
+                .map(|f| f.path())
+                .find(|p| p.extension().is_some_and(|x| x == "trash"))
+                .unwrap();
+            let mut copy: V = serde_json::from_slice(&fs::read(&path)?)?;
+            copy["deleted"] = json!(chrono::Utc::now().timestamp() - 29 * 86400);
+            fs::write(&path, serde_json::to_vec(&copy)?)?;
+            assert_eq!(Deleted::list()?[0].remaining_days(), 1);
+            copy["deleted"] = json!(chrono::Utc::now().timestamp() - 30 * 86400);
+            fs::write(&path, serde_json::to_vec(&copy)?)?;
+            assert!(Deleted::list()?.is_empty());
+            assert!(!path.exists());
+            assert_eq!(d.raw, Day::load(&a.dir, &today())?.raw);
+            Ok(())
+        })
+    }
+    #[test]
+    fn failed_backup_blocks_delete() {
+        isolated("failed_backup_blocks_delete", || {
+            let mut a = setup()?;
+            write(&mut a, "keep")?;
+            let e = &a.day.entries[0];
+            fs::write(
+                config_path()?.with_file_name("config.json.recovery"),
+                "obstruction",
+            )?;
+            assert!(update(&a.dir, &today(), Op::Delete(strval(&e["id"]), e), None).is_err());
+            assert_eq!(Day::load(&a.dir, &today())?.raw, a.day.raw);
+            Ok(())
+        })
+    }
+    #[test]
+    fn migration_recovery() {
+        isolated("migration_recovery", || {
+            let mut a = setup()?;
+            write(&mut a, "recover")?;
+            let e = &a.day.entries[0];
+            update(&a.dir, &today(), Op::Delete(strval(&e["id"]), e), None)?;
+            a.editor = field("unfinished");
+            a.checkpoint()?;
+            a.move_dir("~/moved")?;
+            drop(a);
+            let mut b = App::new(false)?;
+            b.recover(None)?;
+            assert_eq!(b.draft(), "unfinished");
+            let item = Deleted::list()?.remove(0);
+            let day = update(&b.dir, &today(), Op::Restore(&item), None)?;
+            assert_eq!(day.entries[0]["text"], "recover");
+            Ok(())
+        })
+    }
+    #[test]
+    fn adjacent_deletions() {
+        isolated("adjacent_deletions", || {
+            let mut a = setup()?;
+            for text in ["A", "B", "C"] {
+                write(&mut a, text)?
+            }
+            let original = a.day.entries.clone();
+            for _ in 0..2 {
+                let e = &a.day.entries[0];
+                a.day = update(&a.dir, &today(), Op::Delete(strval(&e["id"]), e), None)?;
+            }
+            let mut deleted = Deleted::list()?;
+            deleted.sort_by_key(|item| strval(&item.data["entry"]["text"]).to_owned());
+            for item in deleted {
+                a.day = update(&a.dir, &today(), Op::Restore(&item), None)?
+            }
+            assert_eq!(a.day.entries, original);
+            assert_eq!(a.day.active(), vec![0, 1, 2]);
+            Ok(())
+        })
+    }
+    #[test]
     fn slash_menu() {
         use ratatui::style::{Color, Modifier};
         isolated("slash_menu", || {
@@ -989,7 +1348,7 @@ mod tests {
                 let b = t.backend().buffer();
                 let row = |y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>();
                 assert_eq!(row(16).trim_end(), format!("   {expected}"));
-                assert_eq!(row(22).trim_end(), "     (1/9)");
+                assert_eq!(row(22).trim_end(), "     (1/10)");
                 assert_eq!(b[(1, 11)].symbol(), "┌");
                 assert_eq!(b[(w - 2, 15)].symbol(), "┘");
                 assert_eq!(b[(1, 11)].fg, Color::Rgb(74, 74, 74));
@@ -1016,7 +1375,7 @@ mod tests {
             t.draw(|f| view::draw(f, &mut a))?;
             let b = t.backend().buffer();
             assert_eq!(b[(3, 21)].symbol(), "→");
-            assert_eq!(b[(6, 22)].symbol(), "9");
+            assert_eq!(b[(6, 22)].symbol(), "1");
             a.key(KeyEvent::new(Down, M::NONE))?;
             a.key(KeyEvent::new(Char('a'), M::NONE))?;
             a.key(KeyEvent::new(Char('c'), M::NONE))?;

@@ -1,4 +1,5 @@
 mod config;
+mod recovery;
 mod store;
 mod ui;
 mod view;

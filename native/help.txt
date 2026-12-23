@@ -14,6 +14,7 @@ Usage:
 In-TUI commands:
   /tree    Navigate branches; on today, edit, label, or delete (Ctrl+T)
   /archive Open archive of past journals (Ctrl+O, alias: /open)
+  /trash   Restore an entry to its original day for up to 30 days
   /prev    Jump to the linked previous journal (or prior day)
   /next    Jump to the next newer journal
   /today   Return to today's journal
@@ -23,4 +24,5 @@ In-TUI commands:
   /reload  Reload latest build in-place (dev mode only, Ctrl+R)
   /quit    Exit eko
 
-Past days are read-only: no new entries, edits, labels, or saved branch switches. /today writes again.
+Unfinished drafts and edits return on restart. Ctrl+C discards the current draft.
+Past days are read-only except for explicit restoration from /trash and edits begun before midnight.

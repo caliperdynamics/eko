@@ -1,4 +1,5 @@
 use crate::config::*;
+use crate::recovery::Deleted;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local, NaiveDate};
 use serde_json::{Value as V, json};
@@ -251,10 +252,12 @@ impl Day {
 pub enum Op<'a> {
     Open,
     Append(&'a str),
+    Commit(&'a str, &'a str),
     Cursor(&'a str),
     Label(&'a str, &'a str),
     Edit(&'a str, &'a V, &'a str),
     Delete(&'a str, &'a V),
+    Restore(&'a Deleted),
 }
 pub fn update(dir: &Path, d: &str, op: Op, continuation: Option<V>) -> Result<Day> {
     date(d)?;
@@ -265,11 +268,17 @@ pub fn update(dir: &Path, d: &str, op: Op, continuation: Option<V>) -> Result<Da
         "Journal directory changed. Reopen Eko."
     );
     let _writer = lock(&dir.join(format!(".{d}.lock")), false)?;
-    ensure!(d == today() || matches!(op, Op::Edit(..)), "Read only");
+    ensure!(
+        d == today() || matches!(op, Op::Edit(..) | Op::Restore(_)),
+        "Read only"
+    );
     let file = dir.join(format!("{d}.jsonl"));
     let ts = stamp();
     if !file.try_exists()? || file.metadata()?.len() == 0 {
-        ensure!(matches!(op, Op::Open | Op::Append(_)), "Journal missing");
+        ensure!(
+            matches!(op, Op::Open | Op::Append(_) | Op::Commit(..)),
+            "Journal missing"
+        );
         let mut header =
             json!({"type":"day","schema":"eko/v1","createdAt":ts,"tz":&ts[19..],"date":d});
         if let Some(c) = &continuation {
@@ -316,8 +325,21 @@ pub fn update(dir: &Path, d: &str, op: Op, continuation: Option<V>) -> Result<Da
     };
     let record = match op {
         Op::Open => unreachable!(),
-        Op::Append(text) => {
-            json!({"type":"entry","id":Uuid::now_v7().to_string(),"ts":ts,"parentId":day.leaf,"text":text,"tags":tags(text)})
+        Op::Restore(item) => return item.restore(&day, &file),
+        Op::Append(text) | Op::Commit(text, _) => {
+            let id = if let Op::Commit(_, id) = op {
+                if let Some(&i) = day.positions.get(id) {
+                    ensure!(
+                        day.entries[i]["text"] == text,
+                        "Draft already saved with different text"
+                    );
+                    return Ok(day);
+                }
+                id.to_owned()
+            } else {
+                Uuid::now_v7().to_string()
+            };
+            json!({"type":"entry","id":id,"ts":ts,"parentId":day.leaf,"text":text,"tags":tags(text)})
         }
         Op::Label(key, label) => {
             lookup(key)?;
@@ -378,7 +400,20 @@ pub fn update(dir: &Path, d: &str, op: Op, continuation: Option<V>) -> Result<Da
                 }
                 writeln!(out, "{v}")?;
             }
-            replace(&file, &out, Some(&day.raw))?;
+            // Write the recovery record before the destructive rename.
+            let backup = if matches!(op, Op::Delete(..)) {
+                Some(Deleted::backup(&day, current)?)
+            } else {
+                None
+            };
+            if let Err(err) = replace(&file, &out, Some(&day.raw)) {
+                if let Some(item) = backup
+                    && fs::read(&file).is_ok_and(|raw| raw == day.raw)
+                {
+                    item.discard()?
+                }
+                return Err(err);
+            }
             return Ok(Day::parse(d, out));
         }
     };

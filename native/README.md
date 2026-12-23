@@ -22,12 +22,20 @@ Temporary directories may disappear after reboot. Choose a permanent directory f
 
 Enter saves a thought. Shift+Enter inserts a newline in terminals that send a distinct key event. Ctrl+J also works. Ctrl+C cancels an edit or clears a draft. Use /quit to exit. Ctrl+T opens the tree and Ctrl+O opens the archive. Use /help for the remaining commands. Run with --dev to enable Ctrl+R and /reload after rebuilding.
 
+## Recovery
+
+When the app closes unexpectedly, reopen the native binary. It resumes the most recent available draft, including the cursor position and unfinished edits. Other running sessions keep their own drafts. If several sessions closed unexpectedly, each new terminal can recover one. Enter saves, Ctrl+C discards, and Esc cancels an edit. If another writer changed the entry being revised, Eko offers the text as a new draft instead of overwriting the other version.
+
+Use `/trash` to browse recently deleted entries. Select a row and press Enter to restore the entry to its original day with its ID, timestamp, revisions, labels and branch links. Later entries are preserved. If a parent is also missing, restore it first. Use `/tree` to view a restored side branch. The original day file must still exist. This explicit restore is allowed on past days. Deletion through older binaries or external editors bypasses the trash.
+
+Recovery files are local, unencrypted JSON in `config.json.recovery/` beside the active config. On Unix the directory is created with mode 0700 and snapshots with mode 0600. Keep this directory private. The daily journal files and `eko read` exclude recovery data. Each changed draft is replaced atomically and flushed on a 250 ms timer. A sudden power failure can lose recent keystrokes. Drafts remain until saved or discarded. Trash expires 30 days after deletion. Eko removes expired files on TUI startup, when opening /trash and hourly while running. Backups outside Eko may retain their own copies.
+
 ## Storage guarantees and limits
 
 - Day files keep the eko/v1 schema. IDs are opaque strings. New entries and labels use UUIDv7. Use the original date with short legacy IDs when referencing entries across days.
 - Native writers hold an advisory lock on a hidden file for each date across reading, validating, updating and syncing. A separate configuration lock coordinates directory moves. The OS releases the locks when the process exits. Leave the small lock files in place.
 - The TypeScript app and external editors do not participate in these locks. Avoid simultaneous writes with those tools. External file comparisons can detect many conflicts but cannot close the last race before a rename.
-- Appends sync the file before clearing the draft. Revisions and deletions sync a temporary file, rename it and sync its parent. Revisions preserve old text. Confirmed deletion removes that entry and its history. A sync failure can mean the write reached disk even though durability was unconfirmed. Check the file before retrying.
+- Appends sync the file before clearing the draft. Revisions and deletions sync a temporary file, rename it and sync its parent. Revisions preserve old text. Confirmed deletion saves a trash copy before removing that entry and its history from the daily file. A sync failure can mean the write reached disk even though durability was unconfirmed. Check the file before retrying.
 - Directory moves stage verified copies before updating the config and removing the originals. They require space for another copy. An interruption can leave duplicates in both locations.
 - The directory watcher has a periodic fallback. The feed stays on the selected branch. A past-day preview does not write a cursor.
 - The logo uses terminal half blocks. The native editor uses tui-textarea, so terminal shortcuts and wrapping can differ from Pi.

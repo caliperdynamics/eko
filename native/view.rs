@@ -480,6 +480,7 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("/prev", "Linked previous journal, or the prior day"),
         ("/next", "Next newer journal"),
         ("/today", "Return to today"),
+        ("/trash", "Restore deleted entries within 30 days"),
         ("/dir", "Change the journal directory"),
         ("/tutorial", "Replay the first-run dialog"),
         ("/reload", "Reload the latest build (Ctrl+R)"),
@@ -501,6 +502,21 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
     let mut rows = vec![];
     let mut selected = 0;
     let mut numbers = vec![];
+    if a.mode == Trash {
+        for (i, item) in a.trash.iter().enumerate() {
+            let entry = &item.data["entry"];
+            let ts = strval(&entry["ts"]).get(11..16).unwrap_or("??:??");
+            let preview = strval(&entry["text"]).lines().next().unwrap_or("");
+            let days = item.remaining_days();
+            rows.push(Line::from(vec![
+                format!("{}  {ts}  ", item.day()).fg(BODY),
+                format!("{days:2}d left  ").fg(MUTE),
+                preview.to_owned().fg(BODY),
+            ]));
+            numbers.push(i + 1)
+        }
+        return (rows, a.selected, numbers);
+    }
     if a.mode == Archive {
         for (idx, (d, info)) in a.archive_rows().into_iter().enumerate() {
             let open = d == &a.day.date;
@@ -569,7 +585,7 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
 fn overlay(f: &mut Frame, a: &App) {
     let screen = f.area();
     let w = screen.width.min(102);
-    let listing = matches!(a.mode, Tree | Archive | Filter);
+    let listing = matches!(a.mode, Tree | Archive | Filter | Trash);
     let filtered = matches!(a.mode, Archive | Filter) || a.mode == Tree && !a.filter.is_empty();
     let (rows, selected, numbers) = if listing {
         list_rows(a, w - 4)
@@ -587,9 +603,9 @@ fn overlay(f: &mut Frame, a: &App) {
         Dir | Label | Delete => 10,
         Help => {
             if a.dev {
-                24
+                25
             } else {
-                22
+                23
             }
         }
         _ => 5 + visible + if filtered { 2 } else { 0 },
@@ -604,6 +620,10 @@ fn overlay(f: &mut Frame, a: &App) {
         Dir => ("JOURNAL DIRECTORY", "Enter confirm | Esc cancel"),
         Delete => ("DELETE ENTRY", "Enter delete | Esc cancel"),
         Label => ("LABEL", "Enter save label | Esc cancel"),
+        Trash => (
+            "TRASH  ·  30 DAYS",
+            "↑/↓ select | Enter restore to original day | Esc close",
+        ),
         Archive => ("ARCHIVE", "↑/↓ select | Enter open day | Esc cancel"),
         Help => ("HELP", "Esc close"),
         Filter => ("TREE", "Type to filter | Enter browse | Esc clear"),
@@ -718,7 +738,7 @@ fn overlay(f: &mut Frame, a: &App) {
             }
         }
         Delete => format!(
-            "Delete this entry and its history?\n{}",
+            "Move to /trash for 30 days, including edit history?\n{}",
             strval(&a.target["text"])
         ),
         Label => strval(&a.target["text"]).into(),
@@ -774,6 +794,7 @@ fn overlay(f: &mut Frame, a: &App) {
             }
             if numbers.is_empty() {
                 match a.mode {
+                    Trash => "No deleted entries in the last 30 days.",
                     Archive => "No matching journals found.",
                     _ if a.day.entries.is_empty() => "No entries in this journal yet.",
                     _ => "No entries match your filter.",

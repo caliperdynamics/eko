@@ -43,6 +43,11 @@ class Terminal:
         os.write(self.fd, text.encode())
         return self.read(delay)
 
+    def crash(self):
+        os.kill(self.pid, 9)
+        os.waitpid(self.pid, 0)
+        os.close(self.fd)
+
     def quit(self):
         self.send('/quit\r', 1)
         pid, status = os.waitpid(self.pid, os.WNOHANG)
@@ -142,6 +147,31 @@ def test(root):
     assert entries()[-1]["text"]=="protected draft"
     a.quit()
     print("Passed concurrent writes, missing newline, corruption and draft recovery")
+    a=Terminal()
+    a.send("\x1b[200~private\nunsaved 世界\x1b[201~")
+    assert "private" not in cli("read","--json","--all-branches")
+    a.crash()
+    b=Terminal()
+    assert "Draft recovered" in b.last, b.last[-600:]
+    b.send(" recovered\r")
+    assert entries()[-1]["text"]=="private\nunsaved 世界 recovered"
+    b.send("\x14e revised")
+    b.crash()
+    c=Terminal()
+    assert "EDITING" in c.last, c.last[-600:]
+    c.send("\r")
+    item=entries()[-1]
+    assert item["text"].endswith(" recovered revised")
+    assert item["history"][0]["text"].endswith(" recovered")
+    c.send("\x14d\r")
+    c.send("\x1b")
+    assert "private" not in cli("read","--json","--all-branches")
+    c.quit()
+    d=Terminal()
+    d.send("/trash\r\r")
+    assert entries()[-1]==item
+    d.quit()
+    print("Passed hard exits mid-draft and mid-edit, private trash, and restore after restart")
     dest=root/"new"
     dest.mkdir()
     (dest/path.name).write_text("collision")
