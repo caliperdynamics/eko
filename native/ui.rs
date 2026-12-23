@@ -1412,7 +1412,15 @@ mod tests {
             a.process(Event::Paste("ignored".into()))?;
             for step in 0..3 {
                 assert!(a.mode == Tutorial(step));
-                for (w, h) in [(16, 9), (34, 9), (40, 12), (72, 11), (80, 24), (120, 35)] {
+                for (w, h) in [
+                    (16, 9),
+                    (34, 9),
+                    (40, 12),
+                    (40, 14),
+                    (72, 11),
+                    (80, 24),
+                    (120, 35),
+                ] {
                     let mut t = Terminal::new(TestBackend::new(w, h))?;
                     t.draw(|f| view::draw(f, &mut a))?;
                     let b = t.backend().buffer();
@@ -1428,7 +1436,7 @@ mod tests {
                     );
                     assert_eq!(screen.matches('┌').count(), 1);
                     assert_eq!(screen.matches('┘').count(), 1);
-                    if w >= 40 {
+                    if h >= 14 {
                         let title = rows.iter().position(|r| r.contains("EKO")).unwrap();
                         let name = rows[title].find("EKO").unwrap();
                         assert!(rows[title][..name].contains(['▀', '▄']));

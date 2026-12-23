@@ -39,6 +39,42 @@ fn half_block(top: Color, bottom: Color) -> Span<'static> {
         (top, bottom) => "▀".fg(top).bg(bottom),
     }
 }
+// Dither on the destination grid so the halos survive at small sizes.
+fn mark_pixel(size: usize, x: usize, y: usize, pulse: Option<u8>) -> Color {
+    if y >= size {
+        return Color::Reset;
+    }
+    let dx = x.abs_diff(size / 2);
+    let dy = y.abs_diff(size / 2);
+    // Compare squared distances in the original 25-pixel coordinate system.
+    let r = (dx * dx + dy * dy) * 25 * 25;
+    let scale = size * size;
+    let lit = |at| pulse.is_some_and(|frame| frame.abs_diff(at) <= 1);
+    if r <= 16 * scale {
+        if lit(1) { BODY } else { LINK }
+    } else if r <= 72 * scale && (dx + dy).is_multiple_of(2) {
+        if lit(3) { LINK } else { MUTE }
+    } else if r <= 158 * scale && dx.is_multiple_of(2) && dy.is_multiple_of(2) {
+        if lit(5) { MUTE } else { gray(90) }
+    } else {
+        Color::Reset
+    }
+}
+
+fn pixel_rows(width: usize, height: usize, pixel: impl Fn(usize, usize) -> Color) -> Vec<Row> {
+    (0..height)
+        .step_by(2)
+        .map(|y| {
+            Line::from(
+                (0..width)
+                    .map(|x| half_block(pixel(x, y), pixel(x, y + 1)))
+                    .collect::<Vec<_>>(),
+            )
+            .centered()
+        })
+        .collect()
+}
+
 fn logo() -> Vec<Row> {
     let word = [
         "###..#..#...##.",
@@ -47,39 +83,40 @@ fn logo() -> Vec<Row> {
         "#....#.#...#..#",
         "###..#..#...##.",
     ];
-    let pixel = |x: usize, y: usize| {
-        if y >= 25 {
-            return if y >= 29 && (5..20).contains(&x) && word[y - 29].as_bytes()[x - 5] == b'#' {
-                LINK
-            } else {
-                Color::Reset
-            };
-        }
-        let dx = x.abs_diff(12);
-        let dy = y.abs_diff(12);
-        let r = dx * dx + dy * dy;
-        if r <= 16 {
+    pixel_rows(25, 34, |x, y| {
+        if y < 25 {
+            mark_pixel(25, x, y, None)
+        } else if y >= 29 && (5..20).contains(&x) && word[y - 29].as_bytes()[x - 5] == b'#' {
             LINK
-        } else if r <= 72 && (dx + dy).is_multiple_of(2) {
-            MUTE
-        } else if r <= 158 && dx.is_multiple_of(2) && dy.is_multiple_of(2) {
-            gray(90)
         } else {
             Color::Reset
         }
-    };
-    (0..34)
-        .step_by(2)
-        .map(|y| {
-            Line::from(
-                (0..25)
-                    .map(|x| half_block(pixel(x, y), pixel(x, y + 1)))
-                    .collect::<Vec<_>>(),
-            )
-            .centered()
-        })
-        .collect()
+    })
 }
+
+#[test]
+fn logo_halos() {
+    for (size, halo) in [(9, 2), (13, 4), (25, 6)] {
+        let center = size / 2;
+        assert_eq!(mark_pixel(size, center, center, None), LINK);
+        assert_eq!(mark_pixel(size, center, 0, None), gray(90));
+        assert_eq!(mark_pixel(size, 0, 0, None), Color::Reset);
+        assert_eq!(mark_pixel(size, center, center - halo, None), MUTE);
+        for y in 0..size {
+            for x in 0..size {
+                let base = mark_pixel(size, x, y, None);
+                assert_eq!(mark_pixel(size, x, y, Some(7)), base);
+                for frame in 0..7 {
+                    assert_eq!(
+                        mark_pixel(size, x, y, Some(frame)) == Color::Reset,
+                        base == Color::Reset
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn prose(text: &str, width: usize) -> Vec<Row> {
     let mut out = vec![];
     for raw in text.lines() {
@@ -590,28 +627,6 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
     (rows, selected, numbers)
 }
 
-// Six pixel rows fit into three terminal rows beside the speaker's name.
-fn speaker_mark(f: &mut Frame, x: u16, y: u16, frame: u8) {
-    let pixel = |col: u16, row: u16| {
-        let dx = col.abs_diff(3);
-        let dy = (row * 2).abs_diff(5);
-        let brighten = |at, base, peak| if frame.abs_diff(at) <= 1 { peak } else { base };
-        match (dx, dy) {
-            (0 | 1, 1) => PAPER,
-            (0, 3) => brighten(1, LINK, PAPER),
-            (2, 3) | (1, 5) => brighten(3, MUTE, PAPER),
-            (3, 1) => brighten(5, MUTE, LINK),
-            _ => Color::Reset,
-        }
-    };
-    for row in 0..3 {
-        let dots = (0..7)
-            .map(|col| half_block(pixel(col, row * 2), pixel(col, row * 2 + 1)))
-            .collect::<Vec<_>>();
-        line(f, x, y + row, 7, Line::from(dots));
-    }
-}
-
 fn dialogue(f: &mut Frame, a: &App, step: u8) {
     let screen = f.area();
     let w = screen.width.min(54);
@@ -620,7 +635,13 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
     let tiny = width < 28;
     // Reserve two extra lines for wrapping in narrower windows.
     let body_rows = if width >= 42 { 4 } else { 6 };
-    let h = screen.height.min(body_rows + 8);
+    let size: u16 = match screen.height.saturating_sub(body_rows) {
+        10.. if width >= 24 => 13,
+        8.. => 9,
+        _ => 0,
+    };
+    let mark_rows = size.div_ceil(2);
+    let h = screen.height.min(body_rows + mark_rows + 5);
     let x = (screen.width - w) / 2;
     let y = (screen.height - h) / 2;
     let tx = x + pad;
@@ -629,14 +650,20 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
     f.render_widget(Clear, rect);
     f.render_widget(Block::bordered().fg(PAPER).bg(PANEL), rect);
 
-    let full_mark = h >= body_rows + 6;
-    let header = if full_mark { y + 2 } else { y };
-    if full_mark {
-        speaker_mark(f, tx, y + 1, a.speech_frame);
-        line(f, tx + 9, header, 3, "EKO".fg(PAPER).bold());
+    let header = if size > 0 {
+        let header = y + 1 + mark_rows / 2;
+        let mark = pixel_rows(size.into(), size.into(), |x, y| {
+            mark_pixel(size.into(), x, y, Some(a.speech_frame))
+        });
+        for (i, row) in mark.into_iter().enumerate() {
+            line(f, tx, y + 1 + i as u16, size, row);
+        }
+        line(f, tx + size + 2, header, 3, "EKO".fg(LINK).bold());
+        header
     } else {
-        line(f, tx, header, 7, " ◉ EKO ".fg(PAPER).bold());
-    }
+        line(f, tx, y, 5, " EKO ".fg(LINK).bold());
+        y
+    };
     if width >= 21 {
         let progress = ["◆ ◇ ◇", "◇ ◆ ◇", "◇ ◇ ◆"][step as usize];
         line(f, tx + width - 5, header, 5, progress.fg(LINK));
@@ -653,8 +680,8 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
         (1, true) => "Try a line. I won't save it.",
         (_, true) => "/ for commands\n/open for past days",
     };
-    let start = if full_mark {
-        (y + 5).min(footer - body_rows)
+    let start = if size > 0 {
+        (y + mark_rows + 2).min(footer - body_rows)
     } else {
         y + 1
     };
