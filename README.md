@@ -56,111 +56,68 @@ JSONL (JSON Lines — one UTF-8 JSON object per line) keeps all the durability o
 
 ---
 
-## Install & Run
+## Install
 
-**Quick install (macOS & Linux):**
+Eko runs on macOS and Linux (ARM64 and x86_64).
 
-```bash
+```sh
 curl -fsSL https://caliperdynamics.com/eko/install.sh | sh
 ```
 
-*(Inspect it first with `curl -fsSL … -o /tmp/eko-install.sh`, then run `sh /tmp/eko-install.sh`. The script installs a compatible Node.js if needed and links `eko` into `~/.local/bin` — no `sudo` required. Full manual steps below.)*
+The [installer](install.sh) downloads the native executable from [GitHub Releases](https://github.com/caliperdynamics/eko/releases/latest), checks its SHA-256 checksum and runs `--version` before replacing `~/.local/bin/eko`. It uses curl and either sha256sum or shasum. You can install without sudo, Git, Node.js or a Rust toolchain.
 
-### From source
+If your shell cannot find Eko or still opens an older copy, put this line in your shell profile and run it in the current terminal.
 
-```bash
-cd ~/Developer/eko
-npm install
-npm run build
-npm link   # exposes `eko` globally on your PATH
+```sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Then run:
+Run `eko` and choose a journal folder. Eko remembers your choice in `~/.config/eko/config.json` by default. To update, close existing sessions and run the installer again. If you're upgrading from Node, your journal and config stay in place. Use `command -v eko` to check which executable your shell picks.
 
-```bash
-eko
-```
+### Build from source
 
-On first run, `eko` asks where to store your daily journals (saved to `~/.config/eko/config.json`). You can change the folder later anytime with `/dir` — all `YYYY-MM-DD.jsonl` files are safely migrated.
+With Git and current stable Rust installed, run the following commands.
 
-### Linux / Ubuntu
-
-`eko` needs **Node.js 22.19 or newer** — its terminal UI library (`@earendil-works/pi-tui`) requires `>=22.19.0`, and Ubuntu's bundled Node is far older (22.04 ships 12.x, 24.04 ships 18.x), so a plain `sudo apt install nodejs` won't work. Install a current LTS first.
-
-**Option A — nvm (recommended for a desktop; lets `npm link` work without `sudo`):**
-
-```bash
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash
-export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-nvm install --lts
-nvm use --lts
-node -v   # must be v22.19+ (v26/v24/v22 LTS all work)
-```
-
-**Option B — NodeSource apt repo (servers / one pinned LTS line):**
-
-```bash
-sudo apt update && sudo apt install -y curl ca-certificates gnupg
-curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
-sudo apt install -y nodejs
-node -v
-```
-
-Then clone, build, and link:
-
-```bash
+```sh
 git clone https://github.com/caliperdynamics/eko.git
 cd eko
-npm install
-npm run build
-npm link     # exposes `eko` on your PATH
-eko
+cargo build --locked --release
+./target/release/eko
 ```
 
-#### If `npm link` fails with `EACCES`
+See the [native guide](native/README.md) for isolated test journals, development and recovery. The npm scripts build the legacy TypeScript app.
 
-Global installs write to npm's global prefix (`/usr/local/lib/node_modules` by default), which a normal user can't write to. `nvm` sets that prefix under `~/.nvm`, so it works without `sudo`; with system npm, either set a user prefix:
+## Writing and navigation
 
-```bash
-npm config set prefix "$HOME/.npm-global"
-echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc
-source ~/.bashrc
-npm link
-```
+Type a thought and press Enter to save it with a local timestamp. Use Ctrl+J or Shift+Enter for a new line. Type `/` on a blank line to see commands.
 
-or run `sudo npm install -g .` (works, but a user prefix avoids touching system dirs).
+| Command | Action |
+| --- | --- |
+| `/tree` or Ctrl+T | Switch branches, edit with `e`, label with `l`, or delete with `d` followed by Enter. |
+| `/open` or Ctrl+O | Browse past days. |
+| `/prev`, `/next`, `/today` | Move between days or return to today. |
+| `/trash` | Restore entries deleted in Rust Eko within the last 30 days. |
+| `/recover` | Recover an interrupted edit or an older draft. |
+| `/dir` | Choose a new folder and move your daily journals. |
+| `/help` | Show commands and the current version. |
+| `/quit` | Close Eko. |
 
-## Keybindings & Slash Commands
-
-- `Enter` — log an entry on today (with a 24-hour `HH:MM` timestamp). Past days are read-only.
-- `Shift+Enter` — insert newline inside an entry
-- `/tree` (`Ctrl+T`) — Pi-style tree navigator: switch branch (`Enter`), edit in place with history (`e`), bookmark label (`l`), delete (`d`, then Enter), filter (`/`). On a past day, `Enter` only views a branch.
-- `/archive` (`Ctrl+O`, alias `/open`) — open the archive of past journals (drops current day from memory)
-- `/prev` (alias `/back`) — jump to the linked previous journal (or prior day)
-- `/next` — jump to the next newer journal
-- `/today` — jump back to today’s journal
-- `/dir` — change journal directory and migrate all daily journals
-- `/help` — show commands and the current version
-- `/quit` — exit cleanly (`Ctrl+C` clears the current input without quitting)
+Sessions using the same config share a draft. Closing the terminal keeps it. **Ctrl+C discards the shared draft everywhere** or cancels a local edit. Eko stores drafts and trash as unencrypted files beside the config, outside the daily journals.
 
 ## Agent CLI
 
-```bash
-eko dir                           # Print journal directory path
-eko read today                    # Read today's resolved active branch
-eko read 7d --json                # Read last 7 days as structured JSON
-eko read 2026-12-01..2026-12-17   # Read a date range
-eko read today --all-branches     # Include side branches & revisions
-eko schema                        # Print JSONL schema & usage guide for agents
+```sh
+eko dir                        # Print the journal folder
+eko read today                 # Read today's active branch
+eko read 7d --json             # Get the last seven days as JSON
+eko read 2026-12-01..2026-12-17
+eko read today --all-branches  # Include side branches
+eko schema                     # Show the JSONL record format
+eko doctor --json              # Check for damage without changing files
 ```
-
----
 
 ## Credits
 
-- [`@earendil-works/pi-tui`](https://github.com/earendil-works/pi) (MIT, created by Mario Zechner): terminal UI library powering `eko`.
-- [`pi`](https://github.com/earendil-works/pi): inspiration for the tree-based session navigation and JSONL model.
-- Built on [Node.js](https://nodejs.org/) with [TypeScript](https://www.typescriptlang.org/).
+Built with [Rust](https://www.rust-lang.org/) and [Ratatui](https://ratatui.rs/). [Pi](https://github.com/earendil-works/pi) inspired the tree navigation and JSONL model.
 
 Made by [Caliper Dynamics](https://caliperdynamics.com/).
