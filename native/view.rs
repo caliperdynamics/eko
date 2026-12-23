@@ -16,7 +16,11 @@ const PAPER: Color = gray(244);
 const MUTE: Color = gray(138);
 const BODY: Color = gray(228);
 const BAR: Color = gray(74);
-const FIELD: Color = gray(0);
+// Eko leaves the writing surface to the terminal. Only popup panels
+// paint an opaque black field over the dimmed journal.
+const PANEL: Color = gray(0);
+const HAIRLINE: Color = gray(58);
+const LINK: Color = gray(189);
 fn inverse() -> Style {
     Style::new().bg(PAPER).fg(gray(17))
 }
@@ -38,22 +42,22 @@ fn logo() -> Vec<Row> {
     let pixel = |x: usize, y: usize| {
         if y >= 25 {
             return if y >= 29 && (5..20).contains(&x) && word[y - 29].as_bytes()[x - 5] == b'#' {
-                gray(189)
+                LINK
             } else {
-                FIELD
+                Color::Reset
             };
         }
         let dx = x.abs_diff(12);
         let dy = y.abs_diff(12);
         let r = dx * dx + dy * dy;
         if r <= 16 {
-            gray(189)
+            LINK
         } else if r <= 72 && (dx + dy).is_multiple_of(2) {
             MUTE
         } else if r <= 158 && dx.is_multiple_of(2) && dy.is_multiple_of(2) {
-            BAR
+            gray(90)
         } else {
-            FIELD
+            Color::Reset
         }
     };
     (0..34)
@@ -61,7 +65,12 @@ fn logo() -> Vec<Row> {
         .map(|y| {
             Line::from(
                 (0..25)
-                    .map(|x| "▀".fg(pixel(x, y)).bg(pixel(x, y + 1)))
+                    .map(|x| match (pixel(x, y), pixel(x, y + 1)) {
+                        (Color::Reset, Color::Reset) => Span::raw(" "),
+                        (Color::Reset, bottom) => "▄".fg(bottom),
+                        (top, Color::Reset) => "▀".fg(top),
+                        (top, bottom) => "▀".fg(top).bg(bottom),
+                    })
                     .collect::<Vec<_>>(),
             )
             .centered()
@@ -93,7 +102,7 @@ fn prose(text: &str, width: usize) -> Vec<Row> {
             let mut style = Style::new().fg(BODY);
             for (idx, c) in token.char_indices() {
                 let next = if highlight.as_ref().is_some_and(|r| r.contains(&idx)) {
-                    Style::new().fg(gray(189)).underlined()
+                    Style::new().fg(LINK).underlined()
                 } else {
                     Style::new().fg(BODY)
                 };
@@ -172,15 +181,15 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
     };
     let right = format!("{count} · {words}w ");
     if len + right.width() + 2 <= w as usize {
-        line(f, 0, 0, w, Line::from(right).right_aligned().fg(MUTE))
+        line(f, 0, 0, w, Line::from(right.fg(MUTE)).right_aligned())
     }
-    line(f, 0, 1, w, "─".repeat(w as usize).fg(gray(58)));
+    line(f, 0, 1, w, "─".repeat(w as usize).fg(HAIRLINE));
     let height = bottom.saturating_sub(3) as usize;
     let mut intro = Vec::new();
     if let Some(prev) = day.header["continuedFrom"]["date"].as_str() {
         intro.push(Line::from(vec![
             "↳ continued from ".fg(MUTE),
-            day_label(prev).fg(gray(189)).underlined(),
+            day_label(prev).fg(LINK).underlined(),
             " (/prev)".fg(MUTE),
         ]));
         intro.push(Line::default());
@@ -299,7 +308,7 @@ fn commands(f: &mut Frame, options: &[Command], choice: usize, inner: u16) -> u1
                 if selected {
                     inverse()
                 } else {
-                    Style::new().fg(PAPER)
+                    Style::new().fg(Color::Reset)
                 },
             ),
         );
@@ -404,7 +413,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
             };
             line(f, 4, y, 1, glyph);
         }
-        line(f, 6, y, inner, s.fg(if past { MUTE } else { PAPER }));
+        line(f, 6, y, inner, s.fg(if past { MUTE } else { Color::Reset }));
     }
     if a.mode == Write {
         f.set_cursor_position((6 + cursor.1 as u16, top + 2 + (cursor.0 - skip) as u16))
@@ -418,7 +427,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
     };
     let path = format!("{} ", short_path(a));
     if hint.width() + path.width() + 4 < w as usize {
-        line(f, 0, h - 1, w, Line::from(path).fg(MUTE).right_aligned())
+        line(f, 0, h - 1, w, Line::from(path.fg(MUTE)).right_aligned())
     }
     line(
         f,
@@ -431,7 +440,6 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
 }
 pub fn draw(f: &mut Frame, a: &mut App) {
     let area = f.area();
-    f.render_widget(Block::new().bg(FIELD).fg(BODY), area);
     if area.width < 16 || area.height < 9 {
         return;
     }
@@ -441,6 +449,10 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     }
     if a.mode != Write {
         for c in &mut f.buffer_mut().content {
+            // The original scrim also dims terminal-default text after ANSI resets.
+            if c.fg == Color::Reset {
+                c.fg = PAPER;
+            }
             for color in [&mut c.fg, &mut c.bg] {
                 if let Color::Rgb(v, ..) = *color {
                     *color = gray(((v as u16 * 58 + 122) / 244) as u8)
@@ -455,7 +467,7 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         Line::from(format!("v{}", env!("CARGO_PKG_VERSION")))
             .fg(PAPER)
             .bold(),
-        Line::from("─".repeat(width as usize)).fg(gray(58)),
+        Line::from("─".repeat(width as usize)).fg(HAIRLINE),
         Line::default(),
     ];
     for (key, detail) in [
@@ -586,7 +598,7 @@ fn overlay(f: &mut Frame, a: &App) {
     let y = (screen.height - h) / 2;
     let rect = Rect::new(x, y, w, h);
     f.render_widget(Clear, rect);
-    f.render_widget(Block::bordered().fg(PAPER).bg(FIELD), rect);
+    f.render_widget(Block::bordered().fg(PAPER).bg(PANEL), rect);
     let (title, help) = match a.mode {
         Tutorial(_) => ("EKO", "Enter continue | Esc skip"),
         Dir => ("JOURNAL DIRECTORY", "Enter confirm | Esc cancel"),
@@ -669,7 +681,7 @@ fn overlay(f: &mut Frame, a: &App) {
                 area.x,
                 area.y,
                 area.width,
-                "─".repeat(area.width as usize).fg(gray(58)),
+                "─".repeat(area.width as usize).fg(HAIRLINE),
             );
             area.y += 1;
             area.height -= 1;

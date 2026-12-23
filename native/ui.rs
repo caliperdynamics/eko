@@ -994,6 +994,9 @@ mod tests {
                 assert_eq!(b[(w - 2, 15)].symbol(), "┘");
                 assert_eq!(b[(1, 11)].fg, Color::Rgb(74, 74, 74));
                 assert_eq!(b[(6, 13)].symbol(), "/");
+                assert_eq!(b[(6, 13)].fg, Color::Reset);
+                assert_eq!(b[(6, 13)].bg, Color::Reset);
+                assert_eq!(b[(5, 17)].fg, Color::Reset);
                 for x in 0..w {
                     let c = &b[(x, 16)];
                     if (3..3 + expected.chars().count() as u16).contains(&x) {
@@ -1001,7 +1004,7 @@ mod tests {
                         assert_eq!(c.fg, Color::Rgb(17, 17, 17));
                         assert!(!c.modifier.contains(Modifier::BOLD));
                     } else {
-                        assert_eq!(c.bg, Color::Rgb(0, 0, 0))
+                        assert_eq!(c.bg, Color::Reset)
                     }
                 }
                 if w > 50 {
@@ -1055,14 +1058,27 @@ mod tests {
             let mut t = Terminal::new(TestBackend::new(140, 32))?;
             t.draw(|f| view::draw(f, &mut a))?;
             let b = t.backend().buffer();
+            use ratatui::style::Color;
             assert_eq!(b[(24, 4)].symbol(), "f");
+            assert_eq!(b[(1, 0)].fg, Color::Rgb(244, 244, 244));
+            assert_eq!(b[(7, 0)].fg, Color::Rgb(228, 228, 228));
+            assert_eq!(b[(24, 4)].bg, Color::Reset);
+            assert_eq!(b[(24, 4)].fg, Color::Rgb(228, 228, 228));
+            assert_eq!(b[(24, 3)].fg, Color::Rgb(138, 138, 138));
+            assert_eq!(b[(30, 4)].fg, Color::Rgb(189, 189, 189));
             assert_eq!(b[(24, 5)].symbol(), " ");
             assert_eq!(b[(24, 7)].symbol(), "n");
             assert_eq!(b[(1, 25)].symbol(), "┌");
             assert_eq!(b[(138, 29)].symbol(), "┘");
             a.command("tree")?;
             t.draw(|f| view::draw(f, &mut a))?;
-            assert_eq!(t.backend().buffer()[(19, 12)].symbol(), "┌");
+            let b = t.backend().buffer();
+            assert_eq!(b[(19, 12)].symbol(), "┌");
+            assert_eq!(b[(19, 12)].fg, Color::Rgb(244, 244, 244));
+            assert_eq!(b[(20, 13)].bg, Color::Rgb(74, 74, 74));
+            assert_eq!(b[(20, 14)].bg, Color::Rgb(0, 0, 0));
+            assert_eq!(b[(1, 0)].fg, Color::Rgb(58, 58, 58));
+            assert_eq!(b[(1, 0)].bg, Color::Reset);
             for (w, h) in [(16, 9), (40, 16), (80, 24), (112, 34)] {
                 let mut t = Terminal::new(TestBackend::new(w, h))?;
                 for mode in [
