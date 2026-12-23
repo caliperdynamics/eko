@@ -36,11 +36,19 @@ Eko introduces itself, offers a practice line, then shows how that line looks wi
 
 Rust Eko sessions using the same config share one writing prompt. Type in any terminal and the others follow the text and cursor. Simultaneous keystrokes take effect in order at the shared cursor. Closing a terminal leaves the draft available, even if every terminal closes. Enter logs the draft once and clears all connected prompts. Ctrl+C discards the shared draft everywhere.
 
-To start a command on today's writing screen, type or paste a single `/` on a blank line. Commands and their prefixes stay local. For example, `/he` suggests `/help`. Esc returns to your draft. As soon as the text no longer matches a command, Eko inserts it into the shared draft at the current shared cursor. This includes `/ hello` and `/hello`. Command names use prefix matching, so type `/op` for `/open`. Use `/change-directory` (shortcut `/dir`) with an optional path. Review the destination and choose with ↑/↓. Enter confirms and Esc goes back.
+To start a command on today's writing screen, type or paste a single `/` on a blank line. Commands and their prefixes stay local. For example, `/he` suggests `/help`. Esc returns to your draft. As soon as the text no longer matches a command, Eko inserts it into the shared draft at the current shared cursor. This includes `/ hello` and `/hello`. Command names use prefix matching, so type `/op` for `/open`.
+
+### Change directory
+
+Open `/change-directory` (shortcut `/dir`) to browse folders. Use ↑/↓ to highlight a folder, Enter or → to open it and ← to go up. Space selects the highlighted folder for review. Inside a folder, Enter on **Use this folder** does the same. Esc goes back. Press `.` to toggle hidden folders. Press `p` to enter a path, paste one directly, or pass it after the command. On first launch, Tab opens the browser from the folder prompt.
+
+Review the destination and choose with ↑/↓. Enter confirms and Esc goes back.
 
 - Switch opens the destination without transferring files. As usual, opening today creates a daily file if needed.
 - Move verifies daily files before removing originals. A matching filename blocks the move.
 - Merge copies missing entries, keeping the source. Separate roots remain branches in `/tree`. The destination branch stays active. Conflicting records with the same ID block the merge.
+
+The TUI accepts paths pasted with spaces, surrounding quotes or shell-escaped spaces. On macOS, `~/Library/Mobile Documents/com~apple~CloudDocs/Journal` appears as `iCloud Drive/Journal`. Use `eko dir` for the full path. If a previous version saved a literal backslash before the space in `Mobile Documents`, Eko reconnects on launch when the local journal is empty, no draft is pending and daily files are available in iCloud. Both folders stay in place.
 
 Finish any shared draft before switching or merging. The noninteractive `eko dir set <path>` still moves files.
 

@@ -126,11 +126,23 @@ fn prose(text: &str, width: usize) -> Vec<Row> {
 fn day_label(d: &str) -> String {
     date(d).map_or_else(|_| d.to_owned(), |n| n.format("%Y-%m-%d (%a)").to_string())
 }
-fn short_path(a: &App) -> String {
-    match std::env::var_os("HOME").and_then(|p| a.dir.strip_prefix(p).ok()) {
-        Some(rel) => format!("~/{}", rel.display()),
-        None => a.dir.display().to_string(),
+fn fit_path(path: &str, width: usize) -> String {
+    if path.width() <= width {
+        return path.into();
     }
+    if width == 0 {
+        return String::new();
+    }
+    let mut left = width - 1;
+    let mut start = path.len();
+    for (offset, g) in path.grapheme_indices(true).rev() {
+        if g.width() > left {
+            break;
+        }
+        left -= g.width();
+        start = offset;
+    }
+    format!("…{}", &path[start..])
 }
 fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
     let w = f.area().width;
@@ -201,20 +213,31 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
         } else {
             vec!["EKO".fg(PAPER).bold().into()]
         };
-        let meta = format!(
-            "v{} · {} · {}",
-            env!("CARGO_PKG_VERSION"),
-            day_label(&day.date),
-            short_path(a)
-        );
+        let meta = format!("v{} · {}", env!("CARGO_PKG_VERSION"), day_label(&day.date));
+        let path = crate::folder::display(&a.dir);
+        let limit = width as usize;
         if available >= 5 {
             rows.push(Line::default())
         }
-        rows.push(meta.fg(MUTE).into());
+        if meta.width() + 3 + path.width() <= limit {
+            rows.push(format!("{meta} · {path}").fg(MUTE).into());
+        } else {
+            if meta.width() <= limit && available > rows.len() + 3 {
+                rows.push(meta.fg(MUTE).into());
+            }
+            rows.push(fit_path(&path, limit).fg(MUTE).into());
+        }
         if available >= 5 {
             rows.push(Line::default())
         }
-        rows.push("Write below and press Enter to log.".fg(BAR).into());
+        let hint = match limit {
+            34.. => "Write below and press Enter to log.",
+            18.. => "Press Enter to log",
+            _ => "Enter to log",
+        };
+        if hint.width() <= limit {
+            rows.push(hint.fg(BAR).into());
+        }
         let y = top as usize + available.saturating_sub(rows.len()) / 2;
         for (i, l) in rows.into_iter().enumerate() {
             if i + y < bottom as usize {
@@ -483,7 +506,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
     } else {
         "Shift+Enter: newline | /help: commands | /quit: quit".into()
     };
-    let path = format!("{} ", short_path(a));
+    let path = format!("{} ", crate::folder::display(&a.dir));
     if hint.width() + path.width() + 4 < w as usize {
         line(f, 0, h - 1, w, Line::from(path.fg(MUTE)).right_aligned())
     }
@@ -565,6 +588,25 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
     let mut rows = vec![];
     let mut selected = 0;
     let mut numbers = vec![];
+    if a.mode == Browse {
+        for (i, (name, path)) in a.browser.rows.iter().enumerate() {
+            let marker = if i == 0 {
+                "✓ "
+            } else if name == ".." {
+                "↑ "
+            } else {
+                "  "
+            };
+            let label = if name == ".." { "Parent folder" } else { name };
+            let badge = if *path == a.dir { "  ·  current" } else { "" };
+            rows.push(Line::from(vec![
+                format!("{marker}{label}").fg(if i == 0 { PAPER } else { BODY }),
+                badge.fg(MUTE),
+            ]));
+            numbers.push(i + 1);
+        }
+        return (rows, a.browser.cursor, numbers);
+    }
     if a.mode == Trash {
         for (i, item) in a.trash.iter().enumerate() {
             let entry = &item.data["entry"];
@@ -743,8 +785,9 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
 fn overlay(f: &mut Frame, a: &App) {
     let screen = f.area();
     let w = screen.width.min(102);
-    let listing = matches!(a.mode, Tree | Archive | Filter | Trash);
-    let filtered = matches!(a.mode, Archive | Filter) || a.mode == Tree && !a.filter.is_empty();
+    let listing = matches!(a.mode, Tree | Archive | Filter | Trash | Browse);
+    let filtered =
+        matches!(a.mode, Archive | Filter | Browse) || a.mode == Tree && !a.filter.is_empty();
     let (rows, selected, numbers) = if listing {
         list_rows(a, w - 4)
     } else {
@@ -780,8 +823,16 @@ fn overlay(f: &mut Frame, a: &App) {
         rect,
     );
     let (title, help) = match a.mode {
-        Dir if a.dir.as_os_str().is_empty() => ("JOURNAL DIRECTORY", "Enter confirm"),
-        Dir => ("CHANGE DIRECTORY", "Enter review | Esc cancel"),
+        Dir if a.dir.as_os_str().is_empty() => ("JOURNAL DIRECTORY", "Enter confirm | Tab browse"),
+        Dir => ("CHANGE DIRECTORY", "Enter review | Tab browse | Esc back"),
+        Browse => (
+            "CHOOSE FOLDER",
+            if w < 55 {
+                "Enter open | ← up | Space choose | Esc"
+            } else {
+                "Enter open | ← up | Space choose | p path | . hidden | Esc back"
+            },
+        ),
         Review => ("CHANGE DIRECTORY", "↑/↓ select | Enter confirm | Esc back"),
         Delete => ("DELETE ENTRY", "Enter delete | Esc cancel"),
         Label => ("LABEL", "Enter save label | Esc cancel"),
@@ -848,14 +899,16 @@ fn overlay(f: &mut Frame, a: &App) {
         area.height = area.height.saturating_sub(1)
     }
     if filtered && area.height > 1 {
-        if a.mode == Tree {
-            line(
-                f,
-                area.x,
-                area.y,
-                area.width,
-                format!("/ {}  (press / to edit filter)", a.filter).fg(MUTE),
-            );
+        if matches!(a.mode, Tree | Browse) {
+            let description = if a.mode == Browse {
+                fit_path(
+                    &crate::folder::display(&a.browser.path),
+                    area.width as usize,
+                )
+            } else {
+                format!("/ {}  (press / to edit filter)", a.filter)
+            };
+            line(f, area.x, area.y, area.width, description.fg(MUTE));
             area.y += 1;
             area.height -= 1;
         }
@@ -877,26 +930,13 @@ fn overlay(f: &mut Frame, a: &App) {
             if let Some(plan) = &a.plan {
                 // Keep the distinguishing end of long iCloud paths visible.
                 let folder = |label: &str, path: &std::path::Path, count: usize| {
-                    let path = path.to_string_lossy();
+                    let path = crate::folder::display(path);
                     let suffix = format!(
                         "  ·  {count} {}",
                         if count == 1 { "entry" } else { "entries" }
                     );
                     let width = (area.width as usize).saturating_sub(6 + suffix.width());
-                    let path = if path.width() > width {
-                        let mut left = width.saturating_sub(1);
-                        let mut start = path.len();
-                        for (offset, g) in path.grapheme_indices(true).rev() {
-                            if g.width() > left {
-                                break;
-                            }
-                            left -= g.width();
-                            start = offset;
-                        }
-                        format!("…{}", &path[start..])
-                    } else {
-                        path.into_owned()
-                    };
+                    let path = fit_path(&path, width);
                     Line::from(format!("{label:<6}{path}{suffix}"))
                 };
                 let mut lines = vec![
@@ -957,7 +997,13 @@ fn overlay(f: &mut Frame, a: &App) {
             if a.dir.as_os_str().is_empty() {
                 "Choose a folder for your daily journals.".into()
             } else {
-                format!("Current folder · {}", a.dir.display())
+                format!(
+                    "Current folder · {}",
+                    fit_path(
+                        &crate::folder::display(&a.dir),
+                        (area.width as usize).saturating_sub(17)
+                    )
+                )
             }
         }
         Delete => format!(
@@ -1053,4 +1099,13 @@ fn overlay(f: &mut Frame, a: &App) {
         Paragraph::new(format!(" {footer}")).style(bar),
         Rect::new(x + 1, y + h - 2, w - 2, 1),
     )
+}
+
+#[test]
+fn paths_fit_terminal_columns() {
+    let path = "iCloud Drive/An extremely long folder/旅日記";
+    assert_eq!(fit_path(path, 8), "…/旅日記");
+    for w in 0..80 {
+        assert!(fit_path(path, w).width() <= w);
+    }
 }

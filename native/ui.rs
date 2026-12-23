@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use crossterm::{
     event::{
         self, Event,
-        KeyCode::{Char, Down, Enter, Esc, PageDown, PageUp, Tab, Up},
+        KeyCode::{Backspace, Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up},
         KeyEvent, KeyEventKind, KeyModifiers as M, MouseEventKind,
     },
     execute, terminal,
@@ -26,6 +26,7 @@ pub enum Mode {
     Write,
     Tutorial(u8),
     Dir,
+    Browse,
     Review,
     Help,
     Archive,
@@ -46,7 +47,10 @@ const COMMANDS: [Command; 12] = [
     ("prev", "Jump to the linked previous journal (or prior day)"),
     ("next", "Jump to the next newer journal"),
     ("today", "Return to today's journal"),
-    ("change-directory", "Switch, move, or merge journals"),
+    (
+        "change-directory",
+        "Browse folders to switch, move, or merge",
+    ),
     ("recover", "Recover an unfinished edit or older draft"),
     ("trash", "Restore entries deleted in the last 30 days"),
     ("help", "Show commands and the current version"),
@@ -74,6 +78,7 @@ pub struct App {
     pub selected: usize,
     pub choice: usize,
     pub plan: Option<Plan>,
+    pub browser: crate::folder::Browser,
     pub scroll: usize,
     pub archive: Vec<(String, String)>,
     pub filter: String,
@@ -118,6 +123,7 @@ impl App {
             selected: 0,
             choice: 0,
             plan: None,
+            browser: Default::default(),
             scroll: 0,
             archive: vec![],
             filter: String::new(),
@@ -130,7 +136,16 @@ impl App {
             history_pos: 0,
             cache: Default::default(),
         };
-        if let Some(dir) = configured()? {
+        if let Some(mut dir) = configured()? {
+            if let Some(dst) = crate::folder::corrected(&dir) {
+                match crate::folder::reconnect(&dir, &dst) {
+                    Ok(()) => {
+                        dir = dst;
+                        a.notice = "Reconnected to iCloud Drive".into();
+                    }
+                    Err(err) => a.notice = err.to_string(),
+                }
+            }
             fs::create_dir_all(&dir)?;
             a.dir = dir;
             a.mode = Write;
@@ -483,13 +498,10 @@ impl App {
             }
             "today" => self.open(&today())?,
             "change-directory" | "dir" if !arg.is_empty() => self.move_dir(arg)?,
+            "change-directory" | "dir" if !self.dir.as_os_str().is_empty() => self.browse()?,
             "change-directory" | "dir" => {
                 self.mode = Dir;
-                self.input = field(if self.dir.as_os_str().is_empty() {
-                    "~/Journal/eko"
-                } else {
-                    self.dir.to_str().unwrap_or("")
-                })
+                self.input = field("~/Journal/eko")
             }
             "help" => self.mode = Help,
             "tutorial" if self.dev => {
@@ -501,15 +513,66 @@ impl App {
         }
         Ok(())
     }
+    fn browse(&mut self) -> Result<()> {
+        let start =
+            if self.dir.as_os_str().is_empty() || crate::folder::corrected(&self.dir).is_some() {
+                expand("~")?
+            } else {
+                self.dir.clone()
+            };
+        self.browser.open(start, false)?;
+        if self.browser.path == self.dir && self.browser.rows.len() > 1 {
+            self.browser.cursor = 1;
+        }
+        self.mode = Browse;
+        Ok(())
+    }
+    fn browse_key(&mut self, key: crossterm::event::KeyCode) -> Result<()> {
+        let b = &mut self.browser;
+        let last = b.rows.len().saturating_sub(1);
+        let target = match key {
+            Up | PageUp => {
+                b.cursor = b.cursor.saturating_sub(if key == Up { 1 } else { 8 });
+                return Ok(());
+            }
+            Down | PageDown => {
+                b.cursor = (b.cursor + if key == Down { 1 } else { 8 }).min(last);
+                return Ok(());
+            }
+            Backspace | Left => b.path.parent().unwrap_or(&b.path).to_owned(),
+            Enter | Right | Char(' ') => {
+                let target = b.rows[b.cursor].1.clone();
+                if key == Char(' ') || b.cursor == 0 {
+                    if target == self.dir {
+                        self.notice = "This journal is already open".into();
+                        return Ok(());
+                    }
+                    return self.review_folder(target);
+                }
+                target
+            }
+            Char('.') => return b.open(b.path.clone(), !b.hidden),
+            Char('p') | Tab => {
+                self.input = field(&format!("{}/", b.path.display()));
+                self.mode = Dir;
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        b.open(target, b.hidden)
+    }
     fn move_dir(&mut self, s: &str) -> Result<()> {
-        let dst = expand(s)?;
+        self.mode = Dir;
+        self.input = field(s);
+        self.review_folder(crate::folder::input(s)?)
+    }
+    fn review_folder(&mut self, dst: PathBuf) -> Result<()> {
         if self.dir.as_os_str().is_empty() {
             migrate(None, &dst)?;
+            self.browser = Default::default();
             self.dir = dst;
             return self.open(&today());
         }
-        self.mode = Dir;
-        self.input = field(s);
         self.plan = Some(Plan::preview(&self.dir, &dst)?);
         self.choice = 0;
         self.mode = Review;
@@ -533,6 +596,7 @@ impl App {
             return result;
         }
         self.dir = plan.destination.clone();
+        self.browser = Default::default();
         self.plan = None;
         self.choice = 0;
         self.history.clear();
@@ -713,7 +777,20 @@ impl App {
                 Review => {
                     self.plan = None;
                     self.choice = 0;
-                    self.mode = Dir;
+                    self.mode = if self.browser.rows.is_empty() {
+                        Dir
+                    } else {
+                        Browse
+                    };
+                }
+                Dir if !self.browser.rows.is_empty() => self.mode = Browse,
+                Browse => {
+                    self.browser = Default::default();
+                    if self.dir.as_os_str().is_empty() {
+                        self.command("dir")?;
+                    } else {
+                        self.mode = Write
+                    }
                 }
                 Dir if self.dir.as_os_str().is_empty() => {}
                 Filter => {
@@ -730,8 +807,15 @@ impl App {
             return Ok(());
         }
         match self.mode {
+            Browse => self.browse_key(k.code)?,
             Dir => {
-                if enter {
+                if k.code == Tab {
+                    if self.browser.rows.is_empty() {
+                        self.browse()?
+                    } else {
+                        self.mode = Browse
+                    }
+                } else if enter {
                     self.move_dir(&input)?
                 } else {
                     self.input.input(k);
@@ -1062,6 +1146,10 @@ impl App {
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
             Event::Paste(_) if matches!(self.mode, Tutorial(0 | 2) | Review) => {}
+            Event::Paste(s) if self.mode == Browse => {
+                self.input = field(s.trim());
+                self.mode = Dir;
+            }
             Event::Paste(s) => {
                 if self.mode == Write {
                     if !self.past() || !self.edit.is_null() {
@@ -1954,6 +2042,127 @@ mod tests {
             assert_eq!(Day::load(&a.dir, &today())?.raw, a.day.raw);
             Ok(())
         })
+    }
+    #[test]
+    fn folder_browser() {
+        isolated("folder_browser", || {
+            let mut a = setup()?;
+            let original = a.dir.clone();
+            let cloud = expand("~/Library/Mobile Documents/com~apple~CloudDocs")?;
+            let journal = cloud.join("My Journal");
+            fs::create_dir_all(&journal)?;
+            fs::create_dir(cloud.join(".private"))?;
+            fs::write(cloud.join("notes.txt"), "ignore")?;
+            a.process(press(Char('/')))?;
+            a.process(Event::Paste("change-directory".into()))?;
+            a.process(press(Enter))?;
+            assert!(a.mode == Browse);
+            assert_eq!(a.browser.path, original);
+            for _ in 0..a.browser.rows.len() {
+                if a.browser.rows[a.browser.cursor].1 == cloud {
+                    break;
+                }
+                a.process(press(Down))?;
+            }
+            a.process(press(Enter))?;
+            assert_eq!(a.browser.path, cloud);
+            assert!(
+                !a.browser
+                    .rows
+                    .iter()
+                    .any(|(s, _)| s.contains(".private") || s.contains("notes.txt"))
+            );
+            for (w, h) in [(18, 9), (40, 16), (74, 28)] {
+                let mut t = Terminal::new(TestBackend::new(w, h))?;
+                t.draw(|f| view::draw(f, &mut a))?;
+                if w == 74 {
+                    let b = t.backend().buffer();
+                    let rendered: String = (0..h)
+                        .flat_map(|y| (0..w).map(move |x| b[(x, y)].symbol()))
+                        .collect();
+                    assert!(rendered.contains("iCloud Drive") && rendered.contains("My Journal/"));
+                }
+            }
+            a.process(press(Char('.')))?;
+            assert!(a.browser.rows.iter().any(|(s, _)| s.contains(".private")));
+            a.process(press(PageDown))?;
+            a.process(press(Right))?;
+            assert_eq!(a.browser.path, journal);
+            a.process(press(Left))?;
+            assert_eq!(a.browser.rows[a.browser.cursor].1, journal);
+            a.process(press(Char(' ')))?;
+            assert!(a.mode == Review);
+            a.process(press(Esc))?;
+            assert!(a.mode == Browse);
+            assert_eq!(a.browser.rows[a.browser.cursor].1, journal);
+            assert_eq!(configured()?, Some(original));
+            assert_eq!(fs::read_dir(&journal)?.count(), 0);
+            a.process(press(Char('p')))?;
+            assert!(a.mode == Dir);
+            a.process(press(Esc))?;
+            a.process(press(Enter))?;
+            a.process(press(Enter))?;
+            assert!(a.mode == Review);
+            a.process(press(Enter))?;
+            assert_eq!(configured()?, Some(journal));
+            assert!(a.mode == Write);
+            Ok(())
+        });
+    }
+    #[test]
+    fn cloud_paths() {
+        isolated("cloud_paths", || {
+            let mut app = setup()?;
+            let escaped = r"~/Library/Mobile\ Documents/com~apple~CloudDocs/Journal";
+            let correct = expand("~/Library/Mobile Documents/com~apple~CloudDocs/Journal")?;
+            assert!(crate::folder::input(escaped).is_err());
+            fs::create_dir_all(&correct)?;
+            assert_eq!(
+                crate::folder::input(&format!("'{}'", correct.display()))?,
+                correct
+            );
+            app.command(&format!("change-directory {escaped}"))?;
+            app.process(press(Enter))?;
+            assert_eq!(app.dir, correct);
+            assert!(!expand(escaped)?.exists());
+            let mut t = Terminal::new(TestBackend::new(74, 28))?;
+            t.draw(|f| view::draw(f, &mut app))?;
+            let b = t.backend().buffer();
+            assert!((0..28).any(|y| {
+                let row = (0..74).map(|x| b[(x, y)].symbol()).collect::<String>();
+                row.contains(&format!("v{} · ", env!("CARGO_PKG_VERSION")))
+                    && row.contains("iCloud Drive/Journal")
+            }));
+            write(&mut app, "from phone")?;
+            let wrong = expand(escaped)?;
+            fs::create_dir_all(&wrong)?;
+            let cfg = config_path()?;
+            fs::write(&cfg, json!({"journalDir":wrong,"custom":true}).to_string())?;
+            let empty = update(&wrong, &today(), Op::Open, None)?;
+            let placeholder = correct.join(format!(".{}.jsonl.icloud", today()));
+            fs::write(&placeholder, [])?;
+            let mut pending = App::new(false)?;
+            assert_eq!(pending.dir, wrong);
+            fs::remove_file(placeholder)?;
+            pending.process(Event::Paste("unfinished".into()))?;
+            assert_eq!(App::new(false)?.dir, wrong);
+            pending.process(Event::Key(KeyEvent::new(Char('c'), M::CONTROL)))?;
+            let restored = App::new(false)?;
+            assert_eq!(restored.dir, correct);
+            assert_eq!(restored.day.entries[0]["text"], "from phone");
+            assert_eq!(Day::load(&wrong, &today())?.raw, empty.raw);
+            assert_eq!(
+                serde_json::from_slice::<V>(&fs::read(&cfg)?)?["custom"],
+                true
+            );
+            fs::write(&cfg, json!({"journalDir":wrong}).to_string())?;
+            update(&wrong, &today(), Op::Append("from desktop"), None)?;
+            let local = App::new(false)?;
+            assert_eq!(local.dir, wrong);
+            assert_eq!(local.day.entries[0]["text"], "from desktop");
+            assert_eq!(Day::load(&correct, &today())?.entries.len(), 1);
+            Ok(())
+        });
     }
     #[test]
     fn directory_choices() {
