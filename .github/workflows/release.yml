@@ -1,0 +1,79 @@
+name: Native release
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            asset: eko-macos-arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            asset: eko-macos-x86_64
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            asset: eko-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            asset: eko-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and test the native executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          cargo +stable test --locked --target "$TARGET"
+          cargo +stable build --locked --release --target "$TARGET"
+          cp "target/$TARGET/release/eko" "$ASSET"
+          version=$("./$ASSET" --version)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$version" = "eko ${GITHUB_REF_NAME#v}"
+          fi
+          EKO_CONFIG_PATH="$RUNNER_TEMP/config.json" "./$ASSET" --help | grep -F 'eko doctor'
+          sh native/test-install.sh "./$ASSET"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: eko-*
+          merge-multiple: true
+      - name: Publish binaries and checksums together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=(eko-{linux,macos}-{arm64,x86_64})
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Eko $GITHUB_REF_NAME" \
+            --notes "Native Rust builds for macOS and Linux. See the [installation instructions](https://caliperdynamics.com/eko/#install). Close older Eko sessions before upgrading. Your journal folder and daily JSONL files stay in place." \
+            SHA256SUMS "${files[@]}"

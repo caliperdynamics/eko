@@ -1,6 +1,6 @@
 # Eko for Rust and Ratatui
 
-Build from the repository root with stable Rust and Cargo. The executable runs without Node.js or Cargo. The existing npm commands and install.sh continue to build the TypeScript version.
+Build from the repository root with stable Rust and Cargo. The executable runs without Node.js or Cargo. The installer downloads a precompiled release. The npm scripts build the legacy TypeScript implementation for compatibility tests.
 
 ```sh
 cargo build --locked --release
@@ -63,7 +63,15 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
+sh native/test-install.sh target/release/eko
 python3 native/smoke.py target/release/eko
 ```
 
 The Unix terminal test uses temporary configuration and journal folders. If dist/index.js is present it also checks the TypeScript reader against the Rust output. Run `npm run build && npm test` to refresh and test that reference.
+
+
+## Publishing
+
+Use a new version in Cargo.toml and Cargo.lock for each release. After verification, push a matching tag such as `v0.1.0` on the tested commit. The native release workflow builds and tests macOS and Linux on ARM64 and x86_64, checks the tag against the binary version, and publishes all four executables with SHA256SUMS. A manual workflow run on a branch tests the build without publishing.
+
+Keep the website copy at `caliper_web/static/eko/install.sh` identical to the root installer. Check both latest and pinned installs in temporary directories before deploying installer changes.
