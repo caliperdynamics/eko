@@ -1,4 +1,4 @@
-use crate::recovery::{Deleted, Draft};
+use crate::recovery::{Deleted, Draft, Shared};
 use crate::{config::*, store::*, view};
 use anyhow::{Context, Result, ensure};
 use crossterm::{
@@ -49,7 +49,7 @@ const COMMANDS: [Command; 13] = [
         "dir",
         "Change journal directory and move all daily journals",
     ),
-    ("recover", "Resume an unsent draft from a closed terminal"),
+    ("recover", "Recover an unfinished edit or older draft"),
     ("trash", "Restore entries deleted in the last 30 days"),
     ("help", "Show commands and the current version"),
     ("tutorial", "Replay the first-run tutorial (dev only)"),
@@ -64,6 +64,8 @@ pub struct App {
     pub mode: Mode,
     carried: Option<String>,
     recovery: Draft,
+    shared: V,
+    pending: Option<fs::File>,
     retry_until: Option<Instant>,
     pub trash: Vec<Deleted>,
     pub editor: TextArea<'static>,
@@ -103,6 +105,8 @@ impl App {
             mode: Tutorial(0),
             carried: None,
             recovery: Draft::default(),
+            shared: V::Null,
+            pending: None,
             retry_until: None,
             trash: vec![],
             editor: field(""),
@@ -130,30 +134,103 @@ impl App {
         }
         Ok(a)
     }
-    fn checkpoint(&mut self) -> Result<()> {
-        if self.dir.as_os_str().is_empty() {
-            return Ok(());
-        }
-        let text = self.carried.clone().unwrap_or_else(|| self.draft());
-        if self.edit.is_null() && (text.is_empty() || text.trim_start().starts_with('/')) {
-            return self.recovery.save(V::Null);
-        }
-        let (row, col) = if self.carried.is_some() {
-            (usize::MAX, usize::MAX)
-        } else {
-            self.editor.cursor()
-        };
-        let d = if self.edit.is_null() {
-            &self.current
-        } else {
-            &self.day.date
-        };
-        self.recovery.save(json!({
-            "date":d,"text":text,"row":row,"col":col,"edit":self.edit,
+    fn snapshot(&self) -> V {
+        let (row, col) = self.editor.cursor();
+        json!({
+            "date":if self.edit.is_null(){&self.current}else{&self.day.date},
+            "text":self.draft(),"row":row,"col":col,"edit":self.edit,
             "journal":self.dir,"source":self.day.date,"createdAt":self.day.header["createdAt"]
-        }))
+        })
     }
-
+    fn is_command(&self) -> bool {
+        self.edit.is_null() && self.editor.lines()[0].trim_start().starts_with('/')
+    }
+    fn sharing(&self) -> bool {
+        !self.dir.as_os_str().is_empty()
+            && self.mode == Write
+            && !self.past()
+            && self.edit.is_null()
+            && !self.is_command()
+            && self.carried.is_none()
+    }
+    fn checkpoint(&mut self, channel: &Shared) -> Result<()> {
+        let mut state = if self.draft().is_empty() || self.is_command() {
+            V::Null
+        } else {
+            self.snapshot()
+        };
+        if !state.is_null() {
+            state["id"] = self.shared["id"]
+                .as_str()
+                .or_else(|| self.recovery.id())
+                .map_or_else(|| json!(uuid::Uuid::now_v7().to_string()), |id| json!(id));
+        }
+        if self.shared != state {
+            self.pending = channel.publish(&state)?;
+            self.shared = state;
+        }
+        Ok(())
+    }
+    fn set_editor(&mut self, state: &V) {
+        self.editor = field(strval(&state["text"]));
+        if let (Ok(row), Ok(col)) = (
+            u16::try_from(state["row"].as_u64().unwrap_or(u64::MAX)),
+            u16::try_from(state["col"].as_u64().unwrap_or(u64::MAX)),
+        ) {
+            self.editor.move_cursor(CursorMove::Jump(row, col))
+        }
+    }
+    fn validate_source(&self, state: &V) -> Result<()> {
+        if state["journal"].as_str() != self.dir.to_str() {
+            let source = Day::load(&self.dir, strval(&state["source"]))?;
+            ensure!(
+                source.header["createdAt"] == state["createdAt"],
+                "Draft belongs to a different journal"
+            );
+        }
+        Ok(())
+    }
+    fn pull(&mut self, channel: &Shared) -> Result<bool> {
+        let mut state = channel.read()?;
+        if self.shared == state {
+            return Ok(false);
+        }
+        if !state.is_null() {
+            self.validate_source(&state)?;
+            if self.shared["id"] != state["id"] {
+                // Crash after syncing the entry but before removing the snapshot.
+                self.tick(true)?;
+                let d = strval(&state["date"]);
+                let id = strval(&state["id"]);
+                let prior = if d < self.current.as_str() {
+                    Day::load(&self.dir, d).ok()
+                } else {
+                    None
+                };
+                if self.day.positions.contains_key(id)
+                    || prior.as_ref().is_some_and(|p| p.positions.contains_key(id))
+                {
+                    channel.publish(&V::Null)?;
+                    state = V::Null
+                } else if let Some(day) = prior {
+                    self.day = day;
+                    self.current = d.into();
+                    self.cache.clear();
+                }
+            }
+        }
+        self.set_editor(&state);
+        self.shared = state;
+        self.choice = 0;
+        self.history_pos = self.history.len();
+        Ok(true)
+    }
+    fn sync_draft(&mut self) -> Result<bool> {
+        if !self.sharing() {
+            return Ok(false);
+        }
+        self.pull(&Shared::acquire()?)
+    }
     fn recover(&mut self, preferred: Option<&str>) -> Result<()> {
         ensure!(
             self.draft().is_empty()
@@ -162,34 +239,29 @@ impl App {
                 && self.recovery.id().is_none(),
             "Save or clear your current draft first"
         );
-        if let Err(err) = self.load_draft(preferred) {
-            // Release a failed claim without letting the next empty editor
-            // checkpoint erase a draft that we could not load.
+        if self.dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        let channel = Shared::acquire()?;
+        if self.pull(&channel)? && !self.shared.is_null() {
+            self.notice = "Draft recovered".into();
+            self.retry_until = None;
+            return Ok(());
+        }
+        if let Err(err) = self.load_private(preferred, &channel) {
             self.recovery = Draft::default();
             return Err(err);
         }
         Ok(())
     }
-    fn load_draft(&mut self, preferred: Option<&str>) -> Result<()> {
-        if self.dir.as_os_str().is_empty() {
-            return Ok(());
-        }
+    // Unfinished edits remain private. Import older per-terminal prose
+    // snapshots only when no shared writing is in progress.
+    fn load_private(&mut self, preferred: Option<&str>, channel: &Shared) -> Result<()> {
         let Some(state) = self.recovery.claim(preferred)? else {
             return Ok(());
         };
-        if state["journal"].as_str() != self.dir.to_str() {
-            // /dir moves the original day files unchanged. A different
-            // journal configured by hand should never inherit a draft.
-            let source = Day::load(&self.dir, strval(&state["source"]))?;
-            ensure!(
-                source.header["createdAt"] == state["createdAt"],
-                "Draft belongs to a different journal"
-            );
-        }
-        // The previous owner may have committed just before releasing
-        // its lock. Check the current file, not the initial screen snapshot.
+        self.validate_source(&state)?;
         self.tick(true)?;
-        let text = strval(&state["text"]);
         let d = strval(&state["date"]);
         let original = &state["edit"];
         let mut notice = "Draft recovered";
@@ -206,41 +278,33 @@ impl App {
             } else if day
                 .positions
                 .get(key)
-                .is_some_and(|&i| day.entries[i]["text"] == text.trim_end())
+                .is_some_and(|&i| day.entries[i]["text"] == strval(&state["text"]).trim_end())
             {
                 return self.recovery.save(V::Null);
             } else {
-                notice = "Original changed · recovered as a new draft";
+                notice = "Original changed · recovered as a new draft"
             }
         } else {
-            if self
-                .recovery
-                .id()
-                .is_some_and(|id| self.day.positions.contains_key(id))
+            let prior = if d < self.current.as_str() {
+                Day::load(&self.dir, d).ok()
+            } else {
+                None
+            };
+            if let Some(id) = self.recovery.id()
+                && (self.day.positions.contains_key(id)
+                    || prior.as_ref().is_some_and(|p| p.positions.contains_key(id)))
             {
                 return self.recovery.save(V::Null);
             }
-            // Keep the original date until Enter can write continuedFrom.
-            if d < self.current.as_str()
-                && let Ok(day) = Day::load(&self.dir, d)
-            {
-                if self
-                    .recovery
-                    .id()
-                    .is_some_and(|id| day.positions.contains_key(id))
-                {
-                    return self.recovery.save(V::Null);
-                }
+            if let Some(day) = prior {
                 self.day = day;
                 self.current = d.into()
             }
         }
-        self.editor = field(text);
-        if let (Ok(row), Ok(col)) = (
-            u16::try_from(state["row"].as_u64().unwrap_or(u64::MAX)),
-            u16::try_from(state["col"].as_u64().unwrap_or(u64::MAX)),
-        ) {
-            self.editor.move_cursor(CursorMove::Jump(row, col));
+        self.set_editor(&state);
+        if self.edit.is_null() {
+            self.checkpoint(channel)?;
+            self.recovery.save(V::Null)?;
         }
         self.notice = notice.into();
         Ok(())
@@ -310,7 +374,7 @@ impl App {
                         "Draft in use by another Eko session · retry /recover after it closes"
                             .into();
                     self.retry_until = Some(Instant::now() + Duration::from_secs(10));
-                } else if self.recovery.id().is_none() {
+                } else if self.recovery.id().is_none() && self.shared.is_null() {
                     self.notice = "No unsent draft found".into()
                 }
             }
@@ -470,7 +534,7 @@ impl App {
                     "file": format!("{}.jsonl", self.day.date)
                 })
             });
-            let op = match self.recovery.id() {
+            let op = match self.shared["id"].as_str() {
                 Some(id) => Op::Commit(s, id),
                 None => Op::Append(s),
             };
@@ -809,14 +873,55 @@ impl App {
         if self.recovery.blocked.is_none() {
             self.retry_until = None
         }
-        Ok(self.recovery.id().is_some())
+        Ok(self.recovery.id().is_some() || !self.shared.is_null())
+    }
+    fn process(&mut self, e: Event) -> Result<()> {
+        let input = matches!(e,Event::Key(k) if k.kind!=KeyEventKind::Release)
+            || matches!(e, Event::Paste(_));
+        if !input {
+            return self.event(e);
+        }
+        self.retry_until = None;
+        if self.sharing() {
+            // A command started at a visibly empty prompt stays local even
+            // when another terminal has just started composing.
+            if matches!(e, Event::Key(k) if k.code == Char('/')) && self.draft().is_empty() {
+                return self.event(e);
+            }
+            let channel = Shared::acquire()?;
+            let destructive = matches!(e,Event::Key(k) if k.code==Enter && k.modifiers.is_empty() || k.code==Char('c') && k.modifiers.contains(M::CONTROL));
+            let before = destructive.then(|| self.shared.clone());
+            if self.pull(&channel)?
+                && before.is_some_and(|old| {
+                    old["id"] != self.shared["id"] || old["text"] != self.shared["text"]
+                })
+            {
+                self.notice = "Draft changed in another session".into();
+                return Ok(());
+            }
+            self.event(e)?;
+            if self.mode == Write && !self.past() && self.edit.is_null() {
+                self.checkpoint(&channel)?;
+            }
+            return Ok(());
+        }
+        let editing = !self.edit.is_null();
+        self.event(e)?;
+        if !self.edit.is_null() {
+            self.recovery.save(self.snapshot())?;
+        } else if editing {
+            self.recovery.save(V::Null)?;
+        }
+        if self.sharing() {
+            // Returning from a local command, past day or revision can leave
+            // the prompt empty even if the shared snapshot hasn't changed.
+            if !self.sync_draft()? && self.draft().is_empty() && !self.shared.is_null() {
+                self.set_editor(&self.shared.clone());
+            }
+        }
+        Ok(())
     }
     fn event(&mut self, e: Event) -> Result<()> {
-        if matches!(e,Event::Key(k) if k.kind!=KeyEventKind::Release)
-            || matches!(e, Event::Paste(_))
-        {
-            self.retry_until = None;
-        }
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
             Event::Paste(s) => {
@@ -907,17 +1012,28 @@ fn interactive(app: &mut App) -> Result<()> {
             dirty = false
         }
         if event::poll(Duration::from_millis(100))? {
-            if let Err(e) = app.event(event::read()?) {
+            if let Err(e) = app.process(event::read()?) {
                 app.notice = e.to_string()
-            }
-            if let Err(e) = app.checkpoint() {
-                app.notice = format!("Draft recovery unavailable · {e}")
             }
             dirty = true;
             notice = Instant::now()
         }
-        if clock.elapsed() >= Duration::from_millis(250) {
+        if clock.elapsed() >= Duration::from_millis(100) {
+            match app.sync_draft() {
+                Ok(changed) => dirty |= changed,
+                Err(e) => {
+                    app.notice = format!("Draft sync failed · {e}");
+                    dirty = true
+                }
+            }
             clock = Instant::now();
+            if let Some(file) = app.pending.take()
+                && let Err(e) = Shared::flush(&file)
+            {
+                app.notice = format!("Draft sync failed · {e}");
+                app.pending = Some(file);
+                dirty = true;
+            }
             if let Err(e) = app.recovery.flush() {
                 app.notice = format!("Draft sync failed · {e}");
                 dirty = true;
@@ -1018,8 +1134,12 @@ pub fn run(dev: bool) -> Result<()> {
         app.open(strval(&state["date"]))?;
         app.carried = state["carried"].as_str().map(str::to_owned);
         app.current = strval(&state["current"]).into();
-        app.editor = field(strval(&state["draft"]));
         app.edit = state["edit"].clone();
+        if !app.edit.is_null() || app.past() || strval(&state["draft"]).starts_with('/') {
+            app.editor = field(strval(&state["draft"]));
+        } else {
+            app.sync_draft()?;
+        }
     } else if let Err(e) = app.recover(None) {
         app.notice = format!("Cannot recover draft · {e}");
     } else if app.recovery.blocked.is_some() {
@@ -1074,6 +1194,27 @@ mod tests {
         assert!(a.mode == Dir);
         a.key(KeyEvent::new(Enter, M::NONE))?;
         Ok(a)
+    }
+    #[test]
+    fn independent_writers() {
+        isolated("independent_writers", || {
+            let a = setup()?;
+            std::thread::scope(|scope| {
+                for prefix in ["A", "B"] {
+                    let dir = &a.dir;
+                    scope.spawn(move || {
+                        for i in 0..12 {
+                            update(dir, &today(), Op::Append(&format!("{prefix}{i}")), None)
+                                .unwrap();
+                        }
+                    });
+                }
+            });
+            let day = Day::load(&a.dir, &today())?;
+            assert_eq!(day.active().len(), 24);
+            assert_eq!(day.branches(), 1);
+            Ok(())
+        })
     }
     fn write(a: &mut App, s: &str) -> Result<()> {
         a.editor = field(s);
@@ -1226,49 +1367,107 @@ mod tests {
             Ok(())
         })
     }
+    fn press(code: crossterm::event::KeyCode) -> Event {
+        Event::Key(KeyEvent::new(code, M::NONE))
+    }
     #[test]
     fn draft_sessions() {
         isolated("draft_sessions", || {
             let mut a = setup()?;
-            a.editor = field("hello\n世界");
-            a.editor.move_cursor(CursorMove::Jump(1, 1));
-            a.checkpoint()?;
-            a.recovery.flush()?;
+            a.process(Event::Paste("hello\n世界".into()))?;
+            a.process(press(crossterm::event::KeyCode::Left))?;
             let mut b = App::new(false)?;
             b.recover(None)?;
+            assert_eq!(b.draft(), "hello\n世界");
+            assert_eq!(b.editor.cursor(), (1, 1));
+            b.process(press(Char('!')))?;
+            assert!(a.sync_draft()?);
+            assert_eq!(a.draft(), "hello\n世!界");
+            a.process(press(Enter))?;
+            b.process(press(Enter))?;
             assert_eq!(b.draft(), "");
-            b.editor = field("concurrent");
-            b.checkpoint()?;
+            assert_eq!(Day::load(&a.dir, &today())?.entries.len(), 1);
+            b.process(Event::Paste("discard".into()))?;
+            a.sync_draft()?;
+            a.process(Event::Key(KeyEvent::new(Char('c'), M::CONTROL)))?;
+            b.sync_draft()?;
+            assert_eq!(b.draft(), "");
+            assert!(Shared::acquire()?.read()?.is_null());
+            Ok(())
+        })
+    }
+    #[test]
+    fn shared_conflicts() {
+        isolated("shared_conflicts", || {
+            let mut a = setup()?;
+            let mut b = App::new(false)?;
+            a.process(press(Char('a')))?;
+            b.process(press(Char('b')))?;
+            assert_eq!(b.draft(), "ab");
+            // An Enter from a stale screen must not post unseen text.
+            a.process(press(Enter))?;
+            assert_eq!(a.draft(), "ab");
+            assert!(a.day.entries.is_empty());
+            a.save()?; // exit after append and before clearing the snapshot
             drop(a);
             let mut c = App::new(false)?;
             c.recover(None)?;
-            assert_eq!(c.draft(), "hello\n世界");
-            assert_eq!(c.editor.cursor(), (1, 1));
-            c.save()?;
-            // Simulate an exit after the journal commit but before cleanup.
-            drop(c);
-            let mut d = App::new(false)?;
-            d.recover(None)?;
-            assert_eq!(d.draft(), "");
-            assert_eq!(d.day.entries.len(), 1);
-            drop(b);
-            d.recover(None)?;
-            assert_eq!(d.draft(), "concurrent");
-            d.key(KeyEvent::new(Char('c'), M::CONTROL))?;
-            d.checkpoint()?;
-            drop(d);
+            assert_eq!(c.draft(), "");
+            assert!(Shared::acquire()?.read()?.is_null());
+            b.process(press(Enter))?;
+            assert_eq!(Day::load(&b.dir, &today())?.entries.len(), 1);
+            Ok(())
+        })
+    }
+    #[test]
+    fn local_commands() {
+        isolated("local_commands", || {
+            let mut a = setup()?;
+            let mut b = App::new(false)?;
+            b.process(Event::Paste("shared".into()))?;
+            a.process(press(Char('/')))?;
+            assert!(!b.sync_draft()?);
+            assert!(!a.sync_draft()?);
+            assert_eq!(a.draft(), "/");
+            a.process(press(Esc))?;
+            assert_eq!(a.draft(), "shared");
+            a.process(press(Enter))?;
+            b.sync_draft()?;
+            a.process(Event::Key(KeyEvent::new(Char('t'), M::CONTROL)))?;
+            a.process(press(Char('e')))?;
+            a.process(press(Char('!')))?;
+            assert!(!b.sync_draft()?);
+            b.process(Event::Paste("new".into()))?;
+            assert_eq!(a.draft(), "shared!");
+            a.process(press(Esc))?;
+            assert_eq!(a.draft(), "new");
+            Ok(())
+        })
+    }
+    #[test]
+    fn legacy_snapshot() {
+        isolated("legacy_snapshot", || {
+            let mut a = setup()?;
+            a.editor = field("legacy");
+            a.recovery.save(a.snapshot())?;
+            drop(a);
+            let mut b = App::new(false)?;
+            b.recover(None)?;
+            assert_eq!(b.draft(), "legacy");
+            let mut c = App::new(false)?;
+            c.recover(None)?;
+            assert_eq!(c.draft(), "legacy");
             assert!(Draft::default().claim(None)?.is_none());
             Ok(())
         })
     }
-
     #[test]
     fn draft_midnight() {
         isolated("draft_midnight", || {
             let mut a = setup()?;
             let d = yesterday(&mut a)?;
             a.editor = field("continued");
-            a.checkpoint()?;
+            a.checkpoint(&Shared::acquire()?)?;
             drop(a);
             let mut b = App::new(false)?;
             b.recover(None)?;
@@ -1376,7 +1575,7 @@ mod tests {
             let e = &a.day.entries[0];
             update(&a.dir, &today(), Op::Delete(strval(&e["id"]), e), None)?;
             a.editor = field("unfinished");
-            a.checkpoint()?;
+            a.checkpoint(&Shared::acquire()?)?;
             a.move_dir("~/moved")?;
             drop(a);
             let mut b = App::new(false)?;

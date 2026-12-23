@@ -14,7 +14,7 @@ Usage:
 In-TUI commands:
   /tree    Navigate branches; on today, edit, label, or delete (Ctrl+T)
   /archive Open archive of past journals (Ctrl+O, alias: /open)
-  /recover Retry draft recovery after another terminal closes
+  /recover Recover an unfinished edit or older draft
   /trash   Restore an entry to its original day for up to 30 days
   /prev    Jump to the linked previous journal (or prior day)
   /next    Jump to the next newer journal
@@ -25,5 +25,6 @@ In-TUI commands:
   /reload  Reload latest build in-place (dev mode only, Ctrl+R)
   /quit    Exit eko
 
-Unfinished drafts and edits return on restart. Ctrl+C discards the current draft.
+Sessions using the same config share a draft. Closing the terminal keeps it.
+Enter logs it once. Ctrl+C clears it everywhere. Commands and edits stay local.
 Past days are read-only except for explicit restoration from /trash and edits begun before midnight.

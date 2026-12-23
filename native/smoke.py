@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -15,6 +16,10 @@ import time
 import uuid
 
 binary = sys.argv[1] if len(sys.argv)>1 else "target/debug/eko"
+
+def visible(output):
+    # Ratatui can split a word across incremental cursor updates.
+    return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', output)
 
 class Terminal:
     def __init__(self, *args):
@@ -132,14 +137,16 @@ def test(root):
     a,b=Terminal(),Terminal()
     before=len(entries())
     branches=json.loads(cli("read","--json"))[0]["branchCount"]
-    for term,prefix in [(a,'A'),(b,'B')]:
-        os.write(term.fd,''.join(f'{prefix}{i}\r' for i in range(12)).encode())
-    for _ in range(25):
-        a.read(0.05)
-        b.read(0.05)
-        if len(entries())==before+24:
-            break
-    assert len(entries())==before+24,len(entries())
+    a.send("firsthalf")
+    assert "firsthalf" in visible(b.read(0.6))
+    b.send("secondhalf")
+    assert "secondhalf" in visible(a.read(0.6))
+    for term in (a,b):
+        os.write(term.fd,b"\r")
+    a.read(0.3)
+    b.read(0.3)
+    assert len(entries())==before+1
+    assert entries()[-1]["text"]=="firsthalfsecondhalf"
     assert json.loads(cli("read","--json"))[0]["branchCount"]==branches
     a.send("\x14e edited")
     b.send("last append\r")
@@ -188,21 +195,26 @@ def test(root):
     owner = Terminal()
     owner.send("overlapping")
     reopened = Terminal()
-    assert "overlapping" not in reopened.last
+    assert "overlapping" in reopened.last
     owner.hangup()
-    assert "overlapping" in reopened.read(1.2), reopened.last[-500:]
-    reopened.send("\x03")
-    reopened.send("manualretry")
-    other = Terminal()
-    other.send("separate")
+    reopened.send("survives")
     reopened.hangup()
-    assert "manualretry" not in other.read(0.7)
+    other=Terminal()
+    assert "overlappingsurvives" in other.last, other.last[-500:]
+    second=Terminal()
+    assert "overlappingsurvives" in second.last
     other.send("\x03")
-    assert "manualretry" in other.send("/recover\r",0.4), other.last[-500:]
-    other.send("\x03")
-    other.quit()
+    second.read(0.6)
+    second.send("fresh")
+    other.read(0.6)
+    other.hangup()
+    second.hangup()
+    again=Terminal()
+    assert "fresh" in again.last and "overlapping" not in again.last
+    again.send("\x03")
+    again.quit()
     assert path.read_bytes()==before
-    print("Passed PTY hangup, overlapping launch, untouched new input, and manual recovery")
+    print("Passed shared draft typing, clearing, PTY hangup, and overlapping launches")
     dest=root/"new"
     dest.mkdir()
     (dest/path.name).write_text("collision")

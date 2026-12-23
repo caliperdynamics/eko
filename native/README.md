@@ -24,11 +24,15 @@ Enter saves a thought. Shift+Enter inserts a newline in terminals that send a di
 
 ## Recovery
 
-When the app closes unexpectedly, reopen the native binary. It resumes the most recent available draft, including the cursor position and unfinished edits. Other running sessions keep their own drafts. If the old terminal is still closing, the new instance retries the same locked draft for up to ten seconds. Typing or pasting cancels this automatic retry. Use `/recover` at an empty prompt to check again after the other session closes. If several sessions closed unexpectedly, each new terminal can recover one. Enter saves, Ctrl+C discards, and Esc cancels an edit. If another writer changed the entry being revised, Eko offers the text as a new draft instead of overwriting the other version.
+Rust Eko sessions using the same config share one writing prompt. Type in any terminal and the others follow the text and cursor. Simultaneous keystrokes take effect in order at the shared cursor. Closing a terminal leaves the draft available, even if every terminal closes. Enter logs the draft once and clears all connected prompts. Ctrl+C discards the shared draft everywhere.
+
+Slash commands and revisions stay local. Esc cancels a revision. When you return to today's prompt, it catches up with the shared draft. If another writer changed an entry during an interrupted revision, Eko recovers the text as a new draft.
+
+Restart older builds to enable sharing. When the shared prompt is empty, Eko can recover an unfinished revision or import a draft left by an older build. If the old terminal is still closing, Eko retries for up to ten seconds. Typing or pasting stops the retry. Use `/recover` at an empty prompt to check again.
 
 Use `/trash` to browse recently deleted entries. Select a row and press Enter to restore the entry to its original day with its ID, timestamp, revisions, labels and branch links. Later entries are preserved. If a parent is also missing, restore it first. Use `/tree` to view a restored side branch. The original day file must still exist. This explicit restore is allowed on past days. Deletion through older binaries or external editors bypasses the trash.
 
-Recovery files are local, unencrypted JSON in `config.json.recovery/` beside the active config. On Unix the directory is created with mode 0700 and snapshots with mode 0600. Keep this directory private. The daily journal files and `eko read` exclude recovery data. Each changed draft is replaced atomically and flushed on a 250 ms timer. A sudden power failure can lose recent keystrokes. Drafts remain until saved or discarded. Trash expires 30 days after deletion. Eko removes expired files on TUI startup, when opening /trash and hourly while running. Backups outside Eko may retain their own copies.
+Recovery files are local, unencrypted JSON in `config.json.recovery/` beside the active config. On Unix the directory is created with mode 0700 and snapshots with mode 0600. Keep this directory private. The daily journal files and `eko read` exclude recovery data. Each changed draft is replaced atomically and flushed on a 100 ms timer. A sudden power failure can lose recent keystrokes. Drafts remain until saved or discarded. Trash expires 30 days after deletion. Eko removes expired files on TUI startup, when opening /trash and hourly while running. Backups outside Eko may retain their own copies.
 
 ## Storage guarantees and limits
 

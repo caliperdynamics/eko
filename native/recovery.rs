@@ -157,6 +157,51 @@ impl Draft {
     }
 }
 
+// Ordinary writing has one durable snapshot per config. Serialize the entire
+// read -> apply one input event -> publish (or append and clear) operation.
+// The lock is on a stable sibling, never the inode replaced by rename.
+pub struct Shared {
+    _lock: File,
+    path: PathBuf,
+}
+impl Shared {
+    pub fn acquire() -> Result<Self> {
+        let dir = root()?;
+        let guard = crate::config::lock(&dir.join("writing.lock"), false)?;
+        Ok(Self {
+            _lock: guard,
+            path: dir.join("writing.json"),
+        })
+    }
+    pub fn read(&self) -> Result<V> {
+        let bytes = match fs::read(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(V::Null),
+            other => other?,
+        };
+        let state: V = serde_json::from_slice(&bytes)?;
+        ensure!(
+            state["text"].is_string() && state["edit"].is_null(),
+            "Invalid shared draft"
+        );
+        date(strval(&state["date"]))?;
+        Uuid::parse_str(strval(&state["id"]))?;
+        Ok(state)
+    }
+    pub fn publish(&self, state: &V) -> Result<Option<File>> {
+        if state.is_null() {
+            remove(&self.path)?;
+            return Ok(None);
+        }
+        let mut tmp = NamedTempFile::new_in(self.path.parent().unwrap())?;
+        writeln!(tmp, "{state}")?;
+        Ok(Some(tmp.persist(&self.path)?))
+    }
+    pub fn flush(file: &File) -> Result<()> {
+        file.sync_all()?;
+        sync_dir(&root()?)
+    }
+}
+
 const RETENTION: i64 = 30 * 24 * 60 * 60;
 pub struct Deleted {
     path: PathBuf,
