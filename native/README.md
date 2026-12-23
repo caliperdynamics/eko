@@ -72,6 +72,6 @@ The Unix terminal test uses temporary configuration and journal folders. If dist
 
 ## Publishing
 
-Use a new version in Cargo.toml and Cargo.lock for each release. After verification, push a matching tag such as `v0.1.0` on the tested commit. The native release workflow builds and tests macOS and Linux on ARM64 and x86_64, checks the tag against the binary version, and publishes all four executables with SHA256SUMS. A manual workflow run on a branch tests the build without publishing.
+Use a new version in Cargo.toml and Cargo.lock for each release. After verification, push a matching tag such as `v0.1.0` on the tested commit. The native release workflow builds and tests macOS and Linux on ARM64 and x86_64, checks the tag against the binary version, and publishes all four executables with SHA256SUMS. A manual workflow run on a branch tests the build without publishing. If a tag push produces no run, updating `.github/release-tag` on main requests a build of that existing tag. The workflow checks that the tagged commit belongs to main and never moves a tag.
 
 Keep the website copy at `caliper_web/static/eko/install.sh` identical to the root installer. Check both latest and pinned installs in temporary directories before deploying installer changes.
