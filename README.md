@@ -98,7 +98,7 @@ Type a thought and press Enter to save it with a local timestamp. Use Ctrl+J or 
 | `/prev`, `/next`, `/today` | Move between days or return to today. |
 | `/trash` | Restore entries deleted in Rust Eko within the last 30 days. |
 | `/recover` | Recover an interrupted edit or an older draft. |
-| `/dir` | Choose a new folder and move your daily journals. |
+| `/change-directory` | Switch folders, move daily files, or merge journals. |
 | `/help` | Show commands and the current version. |
 | `/quit` | Close Eko. |
 

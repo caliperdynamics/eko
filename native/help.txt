@@ -19,7 +19,7 @@ In-TUI commands:
   /prev    Jump to the linked previous journal (or prior day)
   /next    Jump to the next newer journal
   /today   Return to today's journal
-  /dir     Change journal directory and move all daily journals
+  /change-directory  Switch, move, or merge journals
   /help    Show commands and the current version
   /tutorial Replay the first-run dialog (dev mode only)
   /reload  Reload latest build in-place (dev mode only, Ctrl+R)

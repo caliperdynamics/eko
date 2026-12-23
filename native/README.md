@@ -36,7 +36,13 @@ Eko introduces itself, offers a practice line, then shows how that line looks wi
 
 Rust Eko sessions using the same config share one writing prompt. Type in any terminal and the others follow the text and cursor. Simultaneous keystrokes take effect in order at the shared cursor. Closing a terminal leaves the draft available, even if every terminal closes. Enter logs the draft once and clears all connected prompts. Ctrl+C discards the shared draft everywhere.
 
-To start a command on today's writing screen, type or paste a single `/` on a blank line. Commands and their prefixes stay local. For example, `/he` suggests `/help`. Esc returns to your draft. As soon as the text no longer matches a command, Eko inserts it into the shared draft at the current shared cursor. This includes `/ hello` and `/hello`. Command names use prefix matching, so type `/op` for `/open`. The `/dir` command also accepts a path.
+To start a command on today's writing screen, type or paste a single `/` on a blank line. Commands and their prefixes stay local. For example, `/he` suggests `/help`. Esc returns to your draft. As soon as the text no longer matches a command, Eko inserts it into the shared draft at the current shared cursor. This includes `/ hello` and `/hello`. Command names use prefix matching, so type `/op` for `/open`. Use `/change-directory` (shortcut `/dir`) with an optional path. Review the destination and choose with ↑/↓. Enter confirms and Esc goes back.
+
+- Switch opens the destination without transferring files. As usual, opening today creates a daily file if needed.
+- Move verifies daily files before removing originals. A matching filename blocks the move.
+- Merge copies missing entries, keeping the source. Separate roots remain branches in `/tree`. The destination branch stays active. Conflicting records with the same ID block the merge.
+
+Finish any shared draft before switching or merging. The noninteractive `eko dir set <path>` still moves files.
 
 Inserting `/` on a line with text or pasting a string such as `/quit` keeps it as journal text, even after a restart. Slash commands and revisions stay local. Esc cancels a revision. When you return to today's prompt, it catches up with the shared draft. If another writer changed an entry during an interrupted revision, Eko recovers the text as a new draft.
 

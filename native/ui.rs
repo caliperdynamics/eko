@@ -9,6 +9,7 @@ use crossterm::{
     },
     execute, terminal,
 };
+use eko_core::transfer::{Action, Plan};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use serde_json::{Value as V, json};
 use std::{
@@ -25,6 +26,7 @@ pub enum Mode {
     Write,
     Tutorial(u8),
     Dir,
+    Review,
     Help,
     Archive,
     Trash,
@@ -44,10 +46,7 @@ const COMMANDS: [Command; 12] = [
     ("prev", "Jump to the linked previous journal (or prior day)"),
     ("next", "Jump to the next newer journal"),
     ("today", "Return to today's journal"),
-    (
-        "dir",
-        "Change journal directory and move all daily journals",
-    ),
+    ("change-directory", "Switch, move, or merge journals"),
     ("recover", "Recover an unfinished edit or older draft"),
     ("trash", "Restore entries deleted in the last 30 days"),
     ("help", "Show commands and the current version"),
@@ -74,6 +73,7 @@ pub struct App {
     pub target: V,
     pub selected: usize,
     pub choice: usize,
+    pub plan: Option<Plan>,
     pub scroll: usize,
     pub archive: Vec<(String, String)>,
     pub filter: String,
@@ -117,6 +117,7 @@ impl App {
             target: V::Null,
             selected: 0,
             choice: 0,
+            plan: None,
             scroll: 0,
             archive: vec![],
             filter: String::new(),
@@ -205,6 +206,12 @@ impl App {
         Ok(())
     }
     fn pull(&mut self, channel: &Shared) -> Result<bool> {
+        // The shared prompt is scoped to the configured journal. Other
+        // terminals can remain open after a directory change.
+        ensure!(
+            configured()?.as_ref() == Some(&self.dir),
+            "Directory changed. Reopen Eko."
+        );
         let Some(mut state) = channel.read()? else {
             if !self.shared.is_null() {
                 self.pending = channel.publish(&self.shared)?;
@@ -355,9 +362,13 @@ impl App {
             .collect();
         if !q.is_empty() {
             matches.extend(
-                [("back", "Alias for /prev"), ("exit", "Alias for /quit")]
-                    .into_iter()
-                    .filter(|(alias, _)| alias.starts_with(&q)),
+                [
+                    ("dir", "Alias for /change-directory"),
+                    ("back", "Alias for /prev"),
+                    ("exit", "Alias for /quit"),
+                ]
+                .into_iter()
+                .filter(|(alias, _)| alias.starts_with(&q)),
             );
         }
         matches.sort_by_key(|(name, _)| *name != q);
@@ -471,8 +482,8 @@ impl App {
                 self.open(dest.context("No further journal")?)?
             }
             "today" => self.open(&today())?,
-            "dir" if !arg.is_empty() => self.move_dir(arg)?,
-            "dir" => {
+            "change-directory" | "dir" if !arg.is_empty() => self.move_dir(arg)?,
+            "change-directory" | "dir" => {
                 self.mode = Dir;
                 self.input = field(if self.dir.as_os_str().is_empty() {
                     "~/Journal/eko"
@@ -492,14 +503,52 @@ impl App {
     }
     fn move_dir(&mut self, s: &str) -> Result<()> {
         let dst = expand(s)?;
-        let from = (!self.dir.as_os_str().is_empty()).then_some(self.dir.as_path());
-        let count = migrate(from, &dst)?;
-        self.dir = dst;
-        self.mode = Write;
-        if self.day.date.is_empty() {
-            self.open(&today())?
+        if self.dir.as_os_str().is_empty() {
+            migrate(None, &dst)?;
+            self.dir = dst;
+            return self.open(&today());
         }
-        self.notice = format!("Journal folder set · {count} files moved");
+        self.mode = Dir;
+        self.input = field(s);
+        self.plan = Some(Plan::preview(&self.dir, &dst)?);
+        self.choice = 0;
+        self.mode = Review;
+        Ok(())
+    }
+    fn confirm_directory(&mut self) -> Result<()> {
+        let plan = self.plan.as_ref().context("Choose a directory first")?;
+        let action = [Action::Switch, Action::Move, Action::Merge][self.choice];
+        let channel = Shared::acquire()?;
+        if action != Action::Move {
+            ensure!(
+                self.carried.is_none()
+                    && self.draft().is_empty()
+                    && channel.read()? == Some(V::Null),
+                "Save or clear the shared draft first"
+            );
+        }
+        let result = plan.apply(action);
+        // A move may have activated the new directory before cleanup failed.
+        if result.is_err() && configured()?.as_ref() != Some(&plan.destination) {
+            return result;
+        }
+        self.dir = plan.destination.clone();
+        self.plan = None;
+        self.choice = 0;
+        self.history.clear();
+        self.history_pos = 0;
+        self.archive.clear();
+        self.trash.clear();
+        self.target = V::Null;
+        self.mode = Write;
+        self.open(&today())?;
+        result?;
+        self.notice = match action {
+            Action::Switch => "Directory switched",
+            Action::Move => "Journal moved",
+            Action::Merge => "Journals merged · /tree to view branches",
+        }
+        .into();
         Ok(())
     }
     pub fn archive_rows(&self) -> Vec<&(String, String)> {
@@ -661,6 +710,11 @@ impl App {
         }
         if cancel {
             match self.mode {
+                Review => {
+                    self.plan = None;
+                    self.choice = 0;
+                    self.mode = Dir;
+                }
                 Dir if self.dir.as_os_str().is_empty() => {}
                 Filter => {
                     self.mode = Tree;
@@ -683,6 +737,12 @@ impl App {
                     self.input.input(k);
                 }
             }
+            Review => match k.code {
+                Up => self.choice = (self.choice + 2) % 3,
+                Down => self.choice = (self.choice + 1) % 3,
+                Enter => self.confirm_directory()?,
+                _ => {}
+            },
             Help => match k.code {
                 Enter | Char('q') => self.mode = Write,
                 Up | PageUp => self.selected = self.selected.saturating_sub(1),
@@ -977,7 +1037,10 @@ impl App {
             && self.mode == Write
             && !self.past()
             && self.options().is_empty()
-            && !(self.editor.lines().len() == 1 && self.editor.lines()[0].starts_with("/dir "))
+            && !(self.editor.lines().len() == 1
+                && ["/dir ", "/change-directory "]
+                    .iter()
+                    .any(|prefix| self.editor.lines()[0].starts_with(prefix)))
         {
             return self.share_command_text();
         }
@@ -998,7 +1061,7 @@ impl App {
     fn event(&mut self, e: Event) -> Result<()> {
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
-            Event::Paste(_) if matches!(self.mode, Tutorial(0 | 2)) => {}
+            Event::Paste(_) if matches!(self.mode, Tutorial(0 | 2) | Review) => {}
             Event::Paste(s) => {
                 if self.mode == Write {
                     if !self.past() || !self.edit.is_null() {
@@ -1634,6 +1697,7 @@ mod tests {
                 "/tree",
                 "/help",
                 "/dir /tmp/example",
+                "/change-directory /tmp/example",
                 "/back",
                 "/exit",
                 "/q",
@@ -1892,6 +1956,48 @@ mod tests {
         })
     }
     #[test]
+    fn directory_choices() {
+        isolated("directory_choices", || {
+            let mut a = setup()?;
+            let source = a.dir.clone();
+            write(&mut a, "original")?;
+            let path = source.join(format!("{}.jsonl", today()));
+            let bytes = fs::read(&path)?;
+            let key = |code| Event::Key(KeyEvent::new(code, M::NONE));
+            let mut second = App::new(false)?;
+            a.process(key(Char('/')))?;
+            a.process(Event::Paste("change-directory ~/other".into()))?;
+            a.process(key(Enter))?;
+            assert!(a.mode == Review && !expand("~/other")?.exists());
+            a.process(key(Esc))?;
+            assert!(a.mode == Dir && !expand("~/other")?.exists());
+            a.process(key(Enter))?;
+            a.process(key(Enter))?;
+            assert!(a.day.entries.is_empty() && a.history.is_empty());
+            assert!(second.process(key(Char('x'))).is_err());
+            assert_eq!(Shared::acquire()?.read()?, Some(V::Null));
+            write(&mut a, "other")?;
+            let other = a.dir.clone();
+            a.command(&format!("dir {}", source.display()))?;
+            a.process(key(Down))?;
+            assert!(a.process(key(Enter)).is_err());
+            assert_eq!(configured()?, Some(other.clone()));
+            a.process(key(Down))?;
+            update(&other, &today(), Op::Append("late"), None)?;
+            assert!(a.process(key(Enter)).is_err());
+            assert_eq!(fs::read(&path)?, bytes);
+            a.process(key(Esc))?;
+            a.process(key(Enter))?;
+            a.process(key(Up))?;
+            a.process(key(Enter))?;
+            assert_eq!(a.dir, source);
+            assert_eq!(a.day.entries.len(), 3);
+            assert_eq!(a.day.active(), vec![0]);
+            assert_eq!(Day::load(&other, &today())?.entries.len(), 2);
+            Ok(())
+        });
+    }
+    #[test]
     fn migration_recovery() {
         isolated("migration_recovery", || {
             let mut a = setup()?;
@@ -1901,6 +2007,10 @@ mod tests {
             a.editor = field("unfinished");
             a.checkpoint(&Shared::acquire()?)?;
             a.move_dir("~/moved")?;
+            assert!(a.key(KeyEvent::new(Enter, M::NONE)).is_err());
+            a.key(KeyEvent::new(Down, M::NONE))?;
+            a.key(KeyEvent::new(Enter, M::NONE))?;
+            assert_eq!(a.dir, expand("~/moved")?);
             drop(a);
             let mut b = App::new(false)?;
             b.recover(None)?;

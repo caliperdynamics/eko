@@ -285,8 +285,11 @@ fn commands(f: &mut Frame, options: &[Command], choice: usize, inner: u16) -> u1
         let mut text = format!("{prefix}/{name}");
         let mut row = Line::default();
         if inner > 40 {
-            text = format!("{text:<14}");
-            let detail: String = description.chars().take((inner - 16) as usize).collect();
+            text = format!("{text:<13} ");
+            let detail: String = description
+                .chars()
+                .take((inner as usize).saturating_sub(text.chars().count() + 2))
+                .collect();
             if selected {
                 text.push_str(&detail)
             } else {
@@ -541,14 +544,14 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("/today", "Return to today"),
         ("/recover", "Recover an unfinished edit or older draft"),
         ("/trash", "Restore deleted entries within 30 days"),
-        ("/dir", "Change the journal directory"),
+        ("/change-directory", "Switch, move, or merge journals"),
         ("/tutorial", "Replay the first-run dialog"),
         ("/reload", "Reload the latest build (Ctrl+R)"),
         ("/quit", "Exit eko"),
     ] {
         if dev || !matches!(key, "/tutorial" | "/reload") {
             rows.push(Line::from(vec![
-                format!("{key:<15}").fg(PAPER),
+                format!("{key:<18}").fg(PAPER),
                 detail.fg(MUTE),
             ]))
         }
@@ -755,6 +758,7 @@ fn overlay(f: &mut Frame, a: &App) {
     let visible = rows.len().clamp(1, max_rows as usize) as u16;
     let h = screen.height.saturating_sub(2).min(match a.mode {
         Dir | Label | Delete => 10,
+        Review => 15,
         Help => {
             if a.dev {
                 26
@@ -776,7 +780,9 @@ fn overlay(f: &mut Frame, a: &App) {
         rect,
     );
     let (title, help) = match a.mode {
-        Dir => ("JOURNAL DIRECTORY", "Enter confirm | Esc cancel"),
+        Dir if a.dir.as_os_str().is_empty() => ("JOURNAL DIRECTORY", "Enter confirm"),
+        Dir => ("CHANGE DIRECTORY", "Enter review | Esc cancel"),
+        Review => ("CHANGE DIRECTORY", "↑/↓ select | Enter confirm | Esc back"),
         Delete => ("DELETE ENTRY", "Enter delete | Esc cancel"),
         Label => ("LABEL", "Enter save label | Esc cancel"),
         Trash => (
@@ -822,7 +828,7 @@ fn overlay(f: &mut Frame, a: &App) {
         area.height += 1
     }
     let prompt = match a.mode {
-        Dir => "dir> ",
+        Dir => "to> ",
         Label => "label> ",
         Archive | Filter => "filter> ",
         _ => "",
@@ -866,14 +872,92 @@ fn overlay(f: &mut Frame, a: &App) {
         }
     }
     let body = match a.mode {
+        Review => {
+            use eko_core::transfer::Action::*;
+            if let Some(plan) = &a.plan {
+                // Keep the distinguishing end of long iCloud paths visible.
+                let folder = |label: &str, path: &std::path::Path, count: usize| {
+                    let path = path.to_string_lossy();
+                    let suffix = format!(
+                        "  ·  {count} {}",
+                        if count == 1 { "entry" } else { "entries" }
+                    );
+                    let width = (area.width as usize).saturating_sub(6 + suffix.width());
+                    let path = if path.width() > width {
+                        let mut left = width.saturating_sub(1);
+                        let mut start = path.len();
+                        for (offset, g) in path.grapheme_indices(true).rev() {
+                            if g.width() > left {
+                                break;
+                            }
+                            left -= g.width();
+                            start = offset;
+                        }
+                        format!("…{}", &path[start..])
+                    } else {
+                        path.into_owned()
+                    };
+                    Line::from(format!("{label:<6}{path}{suffix}"))
+                };
+                let mut lines = vec![
+                    folder("From", &a.dir, plan.counts[1]).fg(MUTE),
+                    folder("To", &plan.destination, plan.counts[0]).fg(BODY),
+                    Line::default(),
+                ];
+                let actions = [
+                    (
+                        Switch,
+                        "Switch",
+                        "Open the destination. Leave originals in place.",
+                    ),
+                    (
+                        Move,
+                        "Move",
+                        "Verify copies, then remove original daily files.",
+                    ),
+                    (Merge, "Merge", "Copy missing entries. Keep both journals."),
+                ];
+                for (i, (action, name, detail)) in actions.iter().enumerate() {
+                    let selected = i == a.choice;
+                    let issue = plan.issue(*action);
+                    let text = format!(
+                        "{} {name:<8} {}",
+                        if selected { "→" } else { " " },
+                        if issue.is_some() {
+                            "Unavailable"
+                        } else {
+                            detail
+                        }
+                    );
+                    let style = if selected {
+                        inverse()
+                    } else {
+                        Style::new().fg(if issue.is_some() { MUTE } else { BODY })
+                    };
+                    lines.push(Line::from(text).style(style));
+                }
+                lines.push(Line::default());
+                if let Some(issue) = plan.issue(actions[a.choice].0) {
+                    lines.push(Line::from(issue.to_owned()).fg(MUTE));
+                } else if a.choice == 2 {
+                    lines.push(
+                        Line::from(format!(
+                            "{} new entries · Destination branch stays active.",
+                            plan.added
+                        ))
+                        .fg(MUTE),
+                    );
+                }
+                let offset = (4 + a.choice).saturating_sub(area.height as usize);
+                f.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+            }
+            String::new()
+        }
         Dir => {
             if a.dir.as_os_str().is_empty() {
                 "Choose a folder for your daily journals.".into()
             } else {
-                format!(
-                    "Move daily journals from {} to another folder.",
-                    a.dir.display()
-                )
+                format!("Current folder · {}", a.dir.display())
             }
         }
         Delete => format!(
