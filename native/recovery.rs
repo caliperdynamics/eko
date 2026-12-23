@@ -62,12 +62,15 @@ pub struct Draft {
     owned: Option<(PathBuf, File)>,
     last: V,
     pending_sync: bool,
+    pub blocked: Option<String>,
 }
 impl Draft {
     pub fn id(&self) -> Option<&str> {
         self.owned.as_ref()?.0.file_stem()?.to_str()
     }
     pub fn claim(&mut self, preferred: Option<&str>) -> Result<Option<V>> {
+        ensure!(self.owned.is_none(), "Already editing a draft");
+        self.blocked = None;
         let mut paths = files("draft")?;
         paths.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
         for p in paths {
@@ -81,7 +84,12 @@ impl Draft {
             };
             match file.try_lock() {
                 Ok(()) => {}
-                Err(fs::TryLockError::WouldBlock) => continue,
+                Err(fs::TryLockError::WouldBlock) => {
+                    if self.blocked.is_none() {
+                        self.blocked = p.file_stem().and_then(|id| id.to_str()).map(str::to_owned);
+                    }
+                    continue;
+                }
                 Err(fs::TryLockError::Error(e)) => return Err(e.into()),
             }
             // A waiting reader might have opened the previous inode.
@@ -92,12 +100,16 @@ impl Draft {
                     .metadata()
                     .is_ok_and(|m| file.metadata().is_ok_and(|f| f.ino() == m.ino()))
                 {
+                    if self.blocked.is_none() {
+                        self.blocked = p.file_stem().and_then(|id| id.to_str()).map(str::to_owned);
+                    }
                     continue;
                 }
             }
             let v: V = serde_json::from_reader(&file)?;
             ensure!(v["text"].is_string(), "Invalid draft");
             date(strval(&v["date"]))?;
+            self.blocked = None;
             self.owned = Some((p, file));
             self.last = v.clone();
             return Ok(Some(v));

@@ -22,6 +22,8 @@ class Terminal:
         if not self.pid:
             fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 116, 0, 0))
             os.execv(binary, [binary, *args])
+        # A second PTY must not keep the first terminal's master open.
+        os.set_inheritable(self.fd, False)
         self.read(0.7)
 
     def read(self, seconds):
@@ -42,6 +44,16 @@ class Terminal:
     def send(self, text, delay=0.12):
         os.write(self.fd, text.encode())
         return self.read(delay)
+
+    def hangup(self):
+        os.close(self.fd)
+        for _ in range(100):
+            if os.waitpid(self.pid, os.WNOHANG)[0]:
+                return
+            time.sleep(0.02)
+        os.kill(self.pid, 9)
+        os.waitpid(self.pid, 0)
+        raise AssertionError("Eko stayed alive after closing the terminal")
 
     def crash(self):
         os.kill(self.pid, 9)
@@ -172,6 +184,25 @@ def test(root):
     assert entries()[-1]==item
     d.quit()
     print("Passed hard exits mid-draft and mid-edit, private trash, and restore after restart")
+    before = path.read_bytes()
+    owner = Terminal()
+    owner.send("overlapping")
+    reopened = Terminal()
+    assert "overlapping" not in reopened.last
+    owner.hangup()
+    assert "overlapping" in reopened.read(1.2), reopened.last[-500:]
+    reopened.send("\x03")
+    reopened.send("manualretry")
+    other = Terminal()
+    other.send("separate")
+    reopened.hangup()
+    assert "manualretry" not in other.read(0.7)
+    other.send("\x03")
+    assert "manualretry" in other.send("/recover\r",0.4), other.last[-500:]
+    other.send("\x03")
+    other.quit()
+    assert path.read_bytes()==before
+    print("Passed PTY hangup, overlapping launch, untouched new input, and manual recovery")
     dest=root/"new"
     dest.mkdir()
     (dest/path.name).write_text("collision")

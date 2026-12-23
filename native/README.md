@@ -24,7 +24,7 @@ Enter saves a thought. Shift+Enter inserts a newline in terminals that send a di
 
 ## Recovery
 
-When the app closes unexpectedly, reopen the native binary. It resumes the most recent available draft, including the cursor position and unfinished edits. Other running sessions keep their own drafts. If several sessions closed unexpectedly, each new terminal can recover one. Enter saves, Ctrl+C discards, and Esc cancels an edit. If another writer changed the entry being revised, Eko offers the text as a new draft instead of overwriting the other version.
+When the app closes unexpectedly, reopen the native binary. It resumes the most recent available draft, including the cursor position and unfinished edits. Other running sessions keep their own drafts. If the old terminal is still closing, the new instance retries the same locked draft for up to ten seconds. Typing or pasting cancels this automatic retry. Use `/recover` at an empty prompt to check again after the other session closes. If several sessions closed unexpectedly, each new terminal can recover one. Enter saves, Ctrl+C discards, and Esc cancels an edit. If another writer changed the entry being revised, Eko offers the text as a new draft instead of overwriting the other version.
 
 Use `/trash` to browse recently deleted entries. Select a row and press Enter to restore the entry to its original day with its ID, timestamp, revisions, labels and branch links. Later entries are preserved. If a parent is also missing, restore it first. Use `/tree` to view a restored side branch. The original day file must still exist. This explicit restore is allowed on past days. Deletion through older binaries or external editors bypasses the trash.
 

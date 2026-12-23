@@ -480,6 +480,7 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("/prev", "Linked previous journal, or the prior day"),
         ("/next", "Next newer journal"),
         ("/today", "Return to today"),
+        ("/recover", "Retry recovery after a terminal closes"),
         ("/trash", "Restore deleted entries within 30 days"),
         ("/dir", "Change the journal directory"),
         ("/tutorial", "Replay the first-run dialog"),
@@ -603,9 +604,9 @@ fn overlay(f: &mut Frame, a: &App) {
         Dir | Label | Delete => 10,
         Help => {
             if a.dev {
-                25
+                26
             } else {
-                23
+                24
             }
         }
         _ => 5 + visible + if filtered { 2 } else { 0 },

@@ -35,7 +35,7 @@ pub enum Mode {
 }
 use Mode::*;
 pub type Command = (&'static str, &'static str);
-const COMMANDS: [Command; 12] = [
+const COMMANDS: [Command; 13] = [
     (
         "tree",
         "Navigate, branch, edit, or label entries in this day",
@@ -49,6 +49,7 @@ const COMMANDS: [Command; 12] = [
         "dir",
         "Change journal directory and move all daily journals",
     ),
+    ("recover", "Resume an unsent draft from a closed terminal"),
     ("trash", "Restore entries deleted in the last 30 days"),
     ("help", "Show commands and the current version"),
     ("tutorial", "Replay the first-run tutorial (dev only)"),
@@ -63,6 +64,7 @@ pub struct App {
     pub mode: Mode,
     carried: Option<String>,
     recovery: Draft,
+    retry_until: Option<Instant>,
     pub trash: Vec<Deleted>,
     pub editor: TextArea<'static>,
     pub input: TextArea<'static>,
@@ -101,6 +103,7 @@ impl App {
             mode: Tutorial(0),
             carried: None,
             recovery: Draft::default(),
+            retry_until: None,
             trash: vec![],
             editor: field(""),
             input: field(""),
@@ -152,6 +155,22 @@ impl App {
     }
 
     fn recover(&mut self, preferred: Option<&str>) -> Result<()> {
+        ensure!(
+            self.draft().is_empty()
+                && self.edit.is_null()
+                && self.carried.is_none()
+                && self.recovery.id().is_none(),
+            "Save or clear your current draft first"
+        );
+        if let Err(err) = self.load_draft(preferred) {
+            // Release a failed claim without letting the next empty editor
+            // checkpoint erase a draft that we could not load.
+            self.recovery = Draft::default();
+            return Err(err);
+        }
+        Ok(())
+    }
+    fn load_draft(&mut self, preferred: Option<&str>) -> Result<()> {
         if self.dir.as_os_str().is_empty() {
             return Ok(());
         }
@@ -167,6 +186,9 @@ impl App {
                 "Draft belongs to a different journal"
             );
         }
+        // The previous owner may have committed just before releasing
+        // its lock. Check the current file, not the initial screen snapshot.
+        self.tick(true)?;
         let text = strval(&state["text"]);
         let d = strval(&state["date"]);
         let original = &state["edit"];
@@ -279,6 +301,18 @@ impl App {
                     .iter()
                     .position(|(i, _)| self.day.entries[*i]["id"] == self.day.leaf)
                     .unwrap_or(0)
+            }
+            "recover" => {
+                ensure!(!self.past(), "Return to /today to recover a draft");
+                self.recover(None)?;
+                if self.recovery.blocked.is_some() {
+                    self.notice =
+                        "Draft in use by another Eko session · retry /recover after it closes"
+                            .into();
+                    self.retry_until = Some(Instant::now() + Duration::from_secs(10));
+                } else if self.recovery.id().is_none() {
+                    self.notice = "No unsent draft found".into()
+                }
             }
             "trash" => {
                 self.trash = Deleted::list()?;
@@ -537,7 +571,7 @@ impl App {
                 Enter | Char('q') => self.mode = Write,
                 Up | PageUp => self.selected = self.selected.saturating_sub(1),
                 Down | PageDown => {
-                    self.selected = (self.selected + 1).min(if self.dev { 19 } else { 17 })
+                    self.selected = (self.selected + 1).min(if self.dev { 20 } else { 18 })
                 }
                 _ => {}
             },
@@ -747,7 +781,42 @@ impl App {
         }
         Ok(())
     }
+    // Only follow a lock observed at launch. Never pull in an unrelated
+    // draft created later, or insert text once the user has begun working.
+    fn retry_recovery(&mut self) -> Result<bool> {
+        let Some(deadline) = self.retry_until else {
+            return Ok(false);
+        };
+        let Some(id) = self.recovery.blocked.take() else {
+            self.retry_until = None;
+            return Ok(false);
+        };
+        if self.mode != Write
+            || !self.draft().is_empty()
+            || self.carried.is_some()
+            || !self.edit.is_null()
+            || self.recovery.id().is_some()
+        {
+            self.retry_until = None;
+            return Ok(false);
+        }
+        if Instant::now() >= deadline {
+            self.retry_until = None;
+            self.notice = "Draft in use by another Eko session · /recover to retry".into();
+            return Ok(true);
+        }
+        self.recover(Some(&id))?;
+        if self.recovery.blocked.is_none() {
+            self.retry_until = None
+        }
+        Ok(self.recovery.id().is_some())
+    }
     fn event(&mut self, e: Event) -> Result<()> {
+        if matches!(e,Event::Key(k) if k.kind!=KeyEventKind::Release)
+            || matches!(e, Event::Paste(_))
+        {
+            self.retry_until = None;
+        }
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
             Event::Paste(s) => {
@@ -881,6 +950,21 @@ fn interactive(app: &mut App) -> Result<()> {
                 app.notice.clear();
                 dirty = true
             }
+            if app.retry_until.is_some() {
+                match app.retry_recovery() {
+                    Ok(true) => {
+                        dirty = true;
+                        notice = Instant::now()
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        app.retry_until = None;
+                        app.notice = format!("Cannot recover draft · {e}");
+                        dirty = true;
+                        notice = Instant::now()
+                    }
+                }
+            }
             let now = stamp();
             dirty |= now[..16] != minute[..16];
             minute = now;
@@ -938,7 +1022,8 @@ pub fn run(dev: bool) -> Result<()> {
         app.edit = state["edit"].clone();
     } else if let Err(e) = app.recover(None) {
         app.notice = format!("Cannot recover draft · {e}");
-        app.recovery = Draft::default()
+    } else if app.recovery.blocked.is_some() {
+        app.retry_until = Some(Instant::now() + Duration::from_secs(10));
     }
     interactive(&mut app)?;
     if app.reload {
@@ -1348,7 +1433,7 @@ mod tests {
                 let b = t.backend().buffer();
                 let row = |y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>();
                 assert_eq!(row(16).trim_end(), format!("   {expected}"));
-                assert_eq!(row(22).trim_end(), "     (1/10)");
+                assert_eq!(row(22).trim_end(), "     (1/11)");
                 assert_eq!(b[(1, 11)].symbol(), "┌");
                 assert_eq!(b[(w - 2, 15)].symbol(), "┘");
                 assert_eq!(b[(1, 11)].fg, Color::Rgb(74, 74, 74));
