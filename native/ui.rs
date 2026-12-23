@@ -31,6 +31,7 @@ pub enum Mode {
     Help,
     Archive,
     Trash,
+    Purge,
     Tree,
     Filter,
     Label,
@@ -52,7 +53,7 @@ const COMMANDS: [Command; 12] = [
         "Browse folders to switch, move, or merge",
     ),
     ("recover", "Recover an unfinished edit or older draft"),
-    ("trash", "Restore entries deleted in the last 30 days"),
+    ("trash", "Restore or permanently delete entries"),
     ("help", "Show commands and the current version"),
     ("tutorial", "Replay the first-run tutorial (dev only)"),
     ("reload", "Reload eko in-place with latest build (dev only)"),
@@ -321,11 +322,10 @@ impl App {
                 self.day = day;
                 self.edit = original.clone();
                 notice = "Unfinished edit recovered";
-            } else if day
-                .positions
-                .get(key)
-                .is_some_and(|&i| day.entries[i]["text"] == strval(&state["text"]).trim_end())
-            {
+            } else if day.positions.get(key).is_some_and(|&i| {
+                day.entries[i]["text"]
+                    == without_leading_blank_lines(strval(&state["text"]).trim_end())
+            }) {
                 return self.recovery.save(V::Null);
             } else {
                 notice = "Original changed · recovered as a new draft"
@@ -736,6 +736,9 @@ impl App {
                 .map(|(i, _)| self.day.entries[*i]["id"].clone());
             self.day = Day::parse(&self.day.date, raw);
             self.cache.clear();
+            if matches!(self.mode, Trash | Purge) {
+                return Ok(true);
+            }
             self.selected = self
                 .tree_rows()
                 .iter()
@@ -797,6 +800,7 @@ impl App {
                     self.mode = Tree;
                     self.filter.clear()
                 }
+                Purge => self.mode = Trash,
                 Trash => {
                     self.trash.clear();
                     self.mode = Write
@@ -855,6 +859,22 @@ impl App {
                     self.input.input(k);
                 }
             }
+            Purge => match k.code {
+                Char('y') if k.modifiers.is_empty() => {
+                    let item = self
+                        .trash
+                        .get(self.selected)
+                        .context("Trash entry unavailable")?;
+                    let result = item.purge();
+                    self.mode = Trash;
+                    self.trash = Deleted::list()?;
+                    self.selected = self.selected.min(self.trash.len().saturating_sub(1));
+                    result?;
+                    self.notice = "Permanently deleted".into();
+                }
+                Char('n') => self.mode = Trash,
+                _ => {}
+            },
             Archive | Tree | Filter | Trash => {
                 let len = if self.mode == Trash {
                     self.trash.len()
@@ -880,7 +900,12 @@ impl App {
                         .saturating_add_signed(delta)
                         .min(len.saturating_sub(1))
                 } else if self.mode == Trash {
-                    if enter && let Some(item) = self.trash.get(self.selected) {
+                    if k.code == Char('d')
+                        && k.modifiers.is_empty()
+                        && self.selected < self.trash.len()
+                    {
+                        self.mode = Purge;
+                    } else if enter && let Some(item) = self.trash.get(self.selected) {
                         let restored = update(&self.dir, item.day(), Op::Restore(item), None)?;
                         self.notice = format!("Restored to {}", item.day());
                         if restored.date == self.day.date {
@@ -1272,10 +1297,10 @@ fn interactive(app: &mut App) -> Result<()> {
             if cleanup.elapsed() >= Duration::from_secs(3600) {
                 cleanup = Instant::now();
                 match Deleted::list() {
-                    Ok(list) if app.mode == Trash => {
+                    Ok(list) if matches!(app.mode, Trash | Purge) => {
                         // Don't move the selection under an imminent Enter.
-                        let selected = app.trash.get(app.selected).map(|i| &i.data);
-                        let index = list.iter().position(|i| Some(&i.data) == selected);
+                        let selected = app.trash.get(app.selected).map(Deleted::recovery_id);
+                        let index = list.iter().position(|i| Some(i.recovery_id()) == selected);
                         let had_selection = selected.is_some();
                         app.trash = list;
                         if had_selection && index.is_none() {
@@ -1984,6 +2009,37 @@ mod tests {
             assert_eq!(restored.active(), vec![0, 1, 3, 4]);
             Ok(())
         })
+    }
+    #[test]
+    fn purge_confirmation() {
+        isolated("purge_confirmation", || {
+            let mut a = setup()?;
+            for text in ["keep", "discard"] {
+                write(&mut a, text)?;
+                let entry = &a.day.entries[0];
+                a.day = update(
+                    &a.dir,
+                    &today(),
+                    Op::Delete(strval(&entry["id"]), entry),
+                    None,
+                )?;
+            }
+            a.command("trash")?;
+            a.process(press(Down))?;
+            let selected = a.trash[1].recovery_id().to_owned();
+            a.process(press(Char('d')))?;
+            assert!(a.mode == Purge);
+            a.process(press(Esc))?;
+            assert!(a.mode == Trash && Deleted::list()?.len() == 2);
+            a.process(press(Char('d')))?;
+            update(&a.dir, &today(), Op::Append("external"), None)?;
+            a.tick(true)?;
+            a.process(press(Char('y')))?;
+            assert!(a.mode == Trash && a.trash.len() == 1 && a.selected == 0);
+            assert_ne!(Deleted::list()?[0].recovery_id(), selected);
+            assert_eq!(Day::load(&a.dir, &today())?.entries[0]["text"], "external");
+            Ok(())
+        });
     }
     #[test]
     fn trash_past_day() {

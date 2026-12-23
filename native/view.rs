@@ -566,7 +566,7 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("/next", "Next newer journal"),
         ("/today", "Return to today"),
         ("/recover", "Recover an unfinished edit or older draft"),
-        ("/trash", "Restore deleted entries within 30 days"),
+        ("/trash", "Restore or permanently delete entries"),
         ("/change-directory", "Switch, move, or merge journals"),
         ("/tutorial", "Replay the first-run dialog"),
         ("/reload", "Reload the latest build (Ctrl+R)"),
@@ -802,6 +802,7 @@ fn overlay(f: &mut Frame, a: &App) {
     let h = screen.height.saturating_sub(2).min(match a.mode {
         Dir | Label | Delete => 10,
         Review => 15,
+        Purge => 12,
         Help => {
             if a.dev {
                 26
@@ -834,11 +835,12 @@ fn overlay(f: &mut Frame, a: &App) {
             },
         ),
         Review => ("CHANGE DIRECTORY", "↑/↓ select | Enter confirm | Esc back"),
+        Purge => ("DELETE PERMANENTLY?", "y delete forever | Esc cancel"),
         Delete => ("DELETE ENTRY", "Enter delete | Esc cancel"),
         Label => ("LABEL", "Enter save label | Esc cancel"),
         Trash => (
             "TRASH  ·  30 DAYS",
-            "↑/↓ select | Enter restore to original day | Esc close",
+            "↑/↓ select | Enter restore | d delete permanently | Esc close",
         ),
         Archive => ("ARCHIVE", "↑/↓ select | Enter open day | Esc cancel"),
         Help => ("HELP", "Esc close"),
@@ -1005,6 +1007,16 @@ fn overlay(f: &mut Frame, a: &App) {
                     )
                 )
             }
+        }
+        Purge => {
+            let item = &a.trash[a.selected];
+            let entry = &item.data["entry"];
+            let ts = strval(&entry["ts"]).get(11..16).unwrap_or("");
+            format!(
+                "This entry and its edit history cannot be restored.\n\n{}  {ts}\n{}",
+                item.day(),
+                strval(&entry["text"]).trim()
+            )
         }
         Delete => format!(
             "Move to /trash for 30 days, including edit history?\n{}",

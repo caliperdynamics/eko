@@ -1,60 +1,63 @@
 # <img src="assets/eko-logo.png" width="40" height="40" align="middle" alt=""> EKO
 
-> **Eko is a journaling app that gets out of your way.**
+**A changelog for your mind.**
 
-A calm captain's log for interstitial journaling. Put thoughts down one after another, stamped with the time, in standalone daily JSONL files (`YYYY-MM-DD.jsonl`) for local-first ownership and analysis by you or any LLM agent.
+Eko is a minimal journal where you simply enter your thoughts. Eko handles all the bookkeeping: it creates daily journals automatically and timestamps every entry as you enter it. All you do is run `eko` and start typing.
 
----
-
-## Why `eko`?
-
-Journaling is putting our thoughts down — essentially capturing a stream of thoughts. Without timestamps, a journal reads like an essay, and it becomes difficult to see how one thought originated after another. Timestamps preserve that sequence automatically.
-
-Most journaling setups force a bad tradeoff: heavy apps ask you to act as your own librarian, while quick plain-text notes throw away all the context around *when* and *how* a thought happened.
-
-`eko` is built on three principles:
-
-1. **Gets out of your way:** Open, dump a thought, press `Enter`. No blank-page friction, no formatting, no sidebars, no dashboards.
-2. **Invisible local logistics:** `eko` silently captures structure on your machine — daily files, strict `00:00` rollover, timestamps, timezone, lossless tree history, and cross-midnight continuity — without interrupting your flow.
-3. **File over app:** Your journals outlive `eko`. Every day is a plain UTF-8 `YYYY-MM-DD.jsonl` file in a folder *you* choose. Open or edit it with vim, VS Code, `jq`, Python, Git, Syncthing, or any LLM agent — it is always yours.
-
-| | **Notion** | **Apple Notes** | **Obsidian** | **`eko`** |
-| :--- | :---: | :---: | :---: | :---: |
-| **File over app (you own raw files)** | No | No | Yes | **Yes (`.jsonl`)** |
-| **100% local & offline-first** | No | Yes (iCloud optional) | Yes | **Yes** |
-| **Zero-friction capture (no page/filing)** | No | Yes | No | **Yes** |
-| **Automatic logistics (daily file, timestamps, tz, rollover)** | Manual | No | Plugin setup | **Built-in & silent** |
-| **Lossless edit history / branching** | Cloud history | No | No (overwrites) | **Yes (`/tree`)** |
-| **Structured for LLM agents out of the box** | API only | No | Loose Markdown | **Yes (strict JSONL + CLI)** |
-
-- **vs. Notion:** Notion is a heavy cloud workspace with proprietary storage. By the time it loads and you pick a page, the thought is gone — and your inner life lives on someone else’s servers. `eko` opens instantly in a terminal, works offline, and writes plain local files.
-- **vs. Apple Notes:** Fast to open and dump a note, but your thoughts live inside a closed Apple database — not plain files you can script, version-control, or feed to an agent — and it doesn’t manage daily journals, per-entry timestamps, or edit history. `eko` keeps that instant speed while giving you *file over app* and automatic logistics.
-- **vs. Obsidian:** Obsidian shares the *file over app* ethos, but it’s a full knowledge base — folders, plugins, graph views, and a blank document that nudges you to format and organize. `eko` strips away the editor: one calm prompt, automatic timestamps/logistics, non-destructive branching, and structured JSONL instead of loose Markdown. *(Obsidian is for curated knowledge; `eko` is for raw, unfiltered thoughts — you can keep both.)*
+All your daily journals are stored as JSONL files on your local computer. Each entry is a new line appended to that day's JSONL file. Because it is JSONL, it is very easy for your agents to access your journals and get deep insights about you — how you have grown and how your ideas have changed across time. You can also use your agents with Eko to track how you utilise your day and find the most efficient time blocks for when you are most productive at certain types of tasks. Eko is designed to be easily accessible by your agents and comes with built-in tools that your agents can use to retrieve journal context from any day or date range.
 
 ---
+
+## What Eko is
+
+Eko is a quiet command-line journal for the thoughts in between: after a meeting, on the walk back, before the next thing. Type a line and press `Enter`. Eko handles the logistics:
+
+- stamps the entry with the local time and UTC offset;
+- appends it to today's `YYYY-MM-DD.jsonl`;
+- opens a fresh day file at `00:00`;
+- keeps a lossless tree of edits and branches.
+
+There are no pages, titles, folders, or dashboards to maintain. Every day is one plain UTF-8 file in a folder you choose. Open it with vim, `jq`, Python, Git, Syncthing, or any LLM agent. Your journals outlive Eko.
+
+## Three principles
+
+1. **Gets out of your way.** `eko` opens straight into today's prompt. No startup splash, no sidebars, no streaks. `Ctrl+C` cancels a revision or clears the current draft instead of quitting; `/quit` exits.
+2. **Invisible local logistics.** Daily files, strict `00:00` rollover, ISO-8601 timestamps, timezone offsets, `#tags`, lossless edit history, and cross-midnight continuity are recorded without asking you to manage any of them.
+3. **File over app.** Journals are standalone `.jsonl` files you own. `eko` is optional to read them. No account, server, or sync service required.
+
+## A changelog, not a notebook
+
+A notebook asks you to phrase things for later. A changelog records what happened while it is happening. In `eko`:
+
+- **One thought is one entry.** Press `Enter` to log it. `Shift+Enter` inserts a line break inside the same entry.
+- **Every entry is stamped.** The wall-clock time and UTC offset live in the record, never typed into the prose.
+- **Edits keep history.** Revising an entry preserves every earlier version in `history`; the original thought is not erased.
+- **Thoughts can branch.** Use `/tree` (`Ctrl+T`) to switch branches, edit in place, label an entry, or delete it. Appending after switching starts a new branch from that entry.
+- **Midnight is automatic.** A new day starts a new file. An entry begun before midnight and submitted after it stays linked to the previous day through `continuedFrom`.
+- **Past days are read-only.** Only today accepts new entries, edits, labels, and deletes. Slash commands and branch viewing still work on earlier days.
+
+Each day starts with a `day` header record (`eko/v1`), followed by `entry`, `label`, and `cursor` records. Editing updates an entry atomically in place; new entries append. Every prior version lives in the entry's `history`.
 
 ## Why JSONL over Markdown?
 
-JSONL (JSON Lines — one UTF-8 JSON object per line) keeps all the durability of plain text while solving every messiness of Markdown for journaling:
+JSONL (JSON Lines: one UTF-8 JSON object per line) keeps the durability of plain text while removing the ambiguity of Markdown for journaling:
 
-- **Still plain text, still file over app:** Open in any editor, diff in Git, `grep` in the terminal, sync with any tool. No database engine required — even 20 years from now.
-- **No fragile parsing:** Markdown forces scripts and agents to guess timestamps (`9:30 PM` vs `21:30` vs `**21:30**`), headings, and multi-line boundaries. JSONL is unambiguous from line one (`eko/v1`).
-- **Append-only & crash-safe:** Logging a thought appends a single line without rewriting the file — resistant to corruption and streamable line-by-line in constant memory even after years of logs.
-- **Metadata without visual clutter:** Exact seconds, UTC timezone offsets, tree links (`parentId`), `editedAt`/`history`, `label` bookmarks, and `continuedFrom` cross-midnight links live neatly inside each record while the TUI shows only calm, clean prose.
-- **Lossless history:** Editing a line in Markdown erases what you originally thought. In `eko`, edits update the entry atomically in place so the file stays strictly sequential while saving every prior version inside `history` (oldest → newest).
+- **Still plain text, still file over app.** Open in any editor, diff in Git, `grep` in the terminal, sync with any tool. No database engine required.
+- **No fragile parsing.** Markdown forces scripts and agents to guess timestamps (`9:30 PM` vs `21:30` vs `**21:30**`), headings, and multi-line boundaries. JSONL is unambiguous from line one (`eko/v1`).
+- **Append-friendly and crash-safe.** Logging a new thought appends one line; edits replace a line atomically through a temp file and rename. Files stay streamable line-by-line in constant memory even after years of logs.
+- **Metadata without visual clutter.** Exact seconds, UTC timezone offsets, tree links (`parentId`), `editedAt`/`history`, `label` bookmarks, and `continuedFrom` links live inside each record while the TUI shows only prose.
+- **Lossless history.** Editing a line in Markdown erases what you originally thought. In `eko`, revisions are kept in `history` alongside the current entry.
 
-## How Your Agents Can Use It
+## Agents
 
-`eko` is designed to plug straight into any local LLM agent (`pi`, `omp`, custom scripts, etc.) with zero vendor lock-in:
+`eko` is designed to plug straight into any local LLM agent (`pi`, `omp`, custom scripts) with zero vendor lock-in:
 
-1. **Discover & understand automatically:** Run `eko dir` to locate the journal folder and `eko schema` to inspect the `eko/v1` record format.
+1. **Discover and understand automatically:** `eko dir` prints the journal folder; `eko schema` prints the full `eko/v1` record format and agent guide.
 2. **Read clean, deduplicated context:**
-   - `eko read 7d` gives an agent the resolved active branch as compact text — no raw JSON boilerplate and no double-counting revised entries.
-   - `eko read 7d --json` gives structured records (`id`, `ts`, `tags`, `label`, `continuedFrom`) for deeper filtering and reasoning.
-   - `eko read today --all-branches --json` exposes branches and revisions when you want an agent to see *how* your thinking evolved.
-3. **Query raw files directly:** Because every day is a standard `.jsonl` file, agents can also run `jq`, Python, or shell pipelines directly across `<journalDir>/YYYY-MM-DD.jsonl` to surface recurring themes, track time-of-day energy patterns, follow `continuedFrom` links across midnight, or generate weekly reflections.
-
----
+   - `eko read 7d` returns the resolved active branch as compact text, with no raw JSON boilerplate and no double-counted revisions.
+   - `eko read 7d --json` returns structured records (`id`, `ts`, `tags`, `label`, `continuedFrom`).
+   - `eko read today --all-branches --json` exposes side branches and revisions when an agent should see how your thinking evolved.
+3. **Query raw files directly:** Every day is a standard `.jsonl` file. Use `jq`, Python, or shell pipelines across `<journalDir>/YYYY-MM-DD.jsonl` to surface recurring themes, follow `continuedFrom` links across midnight, or generate weekly reflections.
 
 ## Install
 
