@@ -26,7 +26,9 @@ Enter saves a thought. Shift+Enter inserts a newline in terminals that send a di
 
 Rust Eko sessions using the same config share one writing prompt. Type in any terminal and the others follow the text and cursor. Simultaneous keystrokes take effect in order at the shared cursor. Closing a terminal leaves the draft available, even if every terminal closes. Enter logs the draft once and clears all connected prompts. Ctrl+C discards the shared draft everywhere.
 
-To start a command on today's writing screen, type or paste a single `/` on a blank line. Esc returns to your draft. Inserting `/` on a line with text or pasting a string such as `/quit` keeps it as journal text, even after a restart. Slash commands and revisions stay local. Esc cancels a revision. When you return to today's prompt, it catches up with the shared draft. If another writer changed an entry during an interrupted revision, Eko recovers the text as a new draft.
+To start a command on today's writing screen, type or paste a single `/` on a blank line. Commands and their prefixes stay local. For example, `/he` suggests `/help`. Esc returns to your draft. As soon as the text no longer matches a command, Eko inserts it into the shared draft at the current shared cursor. This includes `/ hello` and `/hello`. Command names use prefix matching, so type `/ar` for `/archive`. The `/dir` command also accepts a path.
+
+Inserting `/` on a line with text or pasting a string such as `/quit` keeps it as journal text, even after a restart. Slash commands and revisions stay local. Esc cancels a revision. When you return to today's prompt, it catches up with the shared draft. If another writer changed an entry during an interrupted revision, Eko recovers the text as a new draft.
 
 If Eko detects a malformed draft or revision snapshot, it preserves the original bytes in a uniquely named `.corrupt` file in the recovery folder. These files stay there until you remove them. The session that detects a damaged shared draft republishes its in-memory copy if available. Otherwise you can start writing again with an empty prompt. Eko leaves unreadable files and drafts from another journal in place.
 

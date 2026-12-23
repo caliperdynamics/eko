@@ -342,7 +342,7 @@ impl App {
         if self.mode != Write || !self.command_mode || self.editor.lines().len() != 1 {
             return vec![];
         }
-        let Some(q) = self.editor.lines()[0].trim_start().strip_prefix('/') else {
+        let Some(q) = self.editor.lines()[0].strip_prefix('/') else {
             return vec![];
         };
         let q = q.to_ascii_lowercase();
@@ -350,10 +350,30 @@ impl App {
             .iter()
             .copied()
             .filter(|(name, _)| self.dev || !matches!(*name, "tutorial" | "reload"))
-            .filter(|(name, _)| fuzzy(&q, name))
+            .filter(|(name, _)| name.starts_with(&q))
             .collect();
-        matches.sort_by_key(|(name, _)| (name != &q, name.find(&q).unwrap_or(usize::MAX)));
+        if !q.is_empty() {
+            matches.extend(
+                [("back", "Alias for /prev"), ("exit", "Alias for /quit")]
+                    .into_iter()
+                    .filter(|(alias, _)| alias.starts_with(&q)),
+            );
+        }
+        matches.sort_by_key(|(name, _)| *name != q);
         matches
+    }
+    // A slash started on a blank line temporarily replaces the editor.
+    // Once it becomes prose, insert the whole fragment at the latest shared
+    // cursor under the same lock used by ordinary typing.
+    fn share_command_text(&mut self) -> Result<()> {
+        let text = self.draft();
+        let channel = Shared::acquire()?;
+        self.pull(&channel)?;
+        self.command_mode = false;
+        self.choice = 0;
+        self.set_editor(&self.shared.clone());
+        self.editor.insert_str(text);
+        self.checkpoint(&channel)
     }
     fn open(&mut self, d: &str) -> Result<()> {
         ensure!(self.edit.is_null(), "Save or cancel the edit first");
@@ -872,7 +892,10 @@ impl App {
             _ => {
                 self.choice = 0;
                 self.editor.input(k);
-                if self.command_mode && !self.editor.lines()[0].starts_with('/') {
+                if self.command_mode
+                    && (self.draft().is_empty()
+                        || self.past() && !self.editor.lines()[0].starts_with('/'))
+                {
                     self.command_mode = false;
                     if let Some(draft) = self.carried.take() {
                         self.editor = field(&draft);
@@ -947,6 +970,14 @@ impl App {
         }
         let editing = !self.edit.is_null();
         self.event(e)?;
+        if self.command_mode
+            && self.mode == Write
+            && !self.past()
+            && self.options().is_empty()
+            && !(self.editor.lines().len() == 1 && self.editor.lines()[0].starts_with("/dir "))
+        {
+            return self.share_command_text();
+        }
         if !self.edit.is_null() {
             self.recovery.save(self.snapshot())?;
         } else if editing {
@@ -1486,6 +1517,64 @@ mod tests {
         })
     }
     #[test]
+    fn slash_prose_sync() {
+        isolated("slash_prose_sync", || {
+            let mut a = setup()?;
+            let mut b = App::new(false)?;
+            for cmd in [
+                "/",
+                "/tr",
+                "/tree",
+                "/help",
+                "/dir /tmp/example",
+                "/back",
+                "/exit",
+                "/q",
+            ] {
+                for c in cmd.chars() {
+                    a.process(press(Char(c)))?;
+                    assert!(a.command_mode, "{cmd}");
+                    assert!(!b.sync_draft()?);
+                }
+                a.process(press(Esc))?;
+            }
+            for s in [
+                "/ hello",
+                "/hello",
+                "hello /",
+                "/ac",
+                "/tree notes",
+                "/reload",
+            ] {
+                for c in s.chars() {
+                    a.process(press(Char(c)))?;
+                }
+                b.sync_draft()?;
+                assert_eq!(b.draft(), s);
+                let mut reopened = App::new(false)?;
+                reopened.recover(None)?;
+                assert_eq!(reopened.draft(), s);
+                reopened.process(press(Enter))?;
+                assert_eq!(reopened.day.entries.last().unwrap()["text"], s);
+                a.sync_draft()?;
+                b.sync_draft()?;
+            }
+            a.process(Event::Paste("first\n".into()))?;
+            a.process(press(Char('/')))?;
+            a.process(press(Char(' ')))?;
+            b.sync_draft()?;
+            assert_eq!(b.draft(), "first\n/ ");
+            b.process(press(Enter))?;
+            a.sync_draft()?;
+            a.process(press(Char('/')))?;
+            b.process(Event::Paste("remote ".into()))?;
+            a.process(Event::Paste("hello".into()))?;
+            b.sync_draft()?;
+            assert_eq!(b.draft(), "remote /hello");
+            Ok(())
+        })
+    }
+    #[test]
     fn blank_line_commands() {
         isolated("blank_line_commands", || {
             let mut a = setup()?;
@@ -1793,7 +1882,7 @@ mod tests {
             assert_eq!(b[(6, 22)].symbol(), "1");
             a.key(KeyEvent::new(Down, M::NONE))?;
             a.key(KeyEvent::new(Char('a'), M::NONE))?;
-            a.key(KeyEvent::new(Char('c'), M::NONE))?;
+            a.key(KeyEvent::new(Char('r'), M::NONE))?;
             assert_eq!(a.options()[0].0, "archive");
             a.key(KeyEvent::new(Tab, M::NONE))?;
             assert_eq!(a.draft(), "/archive");

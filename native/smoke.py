@@ -244,6 +244,28 @@ def test(root):
     assert any(p.read_bytes()==b'{"broken":' for p in recovery.glob("*.corrupt"))
     c.quit()
     print("Passed literal slash after hangup and damaged snapshot quarantine")
+    a,b=Terminal(),Terminal()
+    a.send("/he")
+    assert "/he" not in visible(b.read(0.3))
+    a.send("llo")
+    assert "/hello" in visible(b.read(0.5))
+    a.hangup()
+    b.hangup()
+    a,b=Terminal(),Terminal()
+    assert "/hello" in a.last and "/hello" in b.last
+    a.send("\r")
+    assert entries()[-1]["text"]=="/hello"
+    b.read(0.4)
+    b.send("/ hello")
+    # Ratatui may move the cursor across an unchanged blank cell.
+    # Check the exact spacing in the entry submitted by the receiving pane.
+    assert "/hello" in visible(a.read(0.5)).replace(" ", "")
+    a.send("\r")
+    assert entries()[-1]["text"]=="/ hello"
+    b.read(0.4)
+    a.quit()
+    b.quit()
+    print("Passed slash prose sync in both directions and recovery after hangup")
     dest=root/"new"
     dest.mkdir()
     (dest/path.name).write_text("collision")
