@@ -1406,6 +1406,29 @@ mod tests {
         })
     }
     #[test]
+    fn compact_logo() {
+        isolated("compact_logo", || {
+            let mut a = setup()?;
+            let mut t = Terminal::new(TestBackend::new(80, 24))?;
+            for mode in [Write, Tutorial(0)] {
+                a.mode = mode;
+                a.speech_frame = 7;
+                t.draw(|f| view::draw(f, &mut a))?;
+                let b = t.backend().buffer();
+                let rows: Vec<String> = (0..24)
+                    .map(|y| (0..80).map(|x| b[(x, y)].symbol()).collect())
+                    .collect();
+                let middle = rows
+                    .iter()
+                    .position(|s| s.contains("▀ ▀▀▀ ▀  EKO"))
+                    .unwrap();
+                assert!(rows[middle - 1].contains("▄▀▄▀▄"));
+                assert!(rows[middle + 1].contains("▀▄▀▄▀"));
+            }
+            Ok(())
+        })
+    }
+    #[test]
     fn tutorial_dialogue() {
         isolated("tutorial_dialogue", || {
             let mut a = App::new(false)?;
@@ -1436,7 +1459,7 @@ mod tests {
                     );
                     assert_eq!(screen.matches('┌').count(), 1);
                     assert_eq!(screen.matches('┘').count(), 1);
-                    if h >= 14 {
+                    if h >= 12 {
                         let title = rows.iter().position(|r| r.contains("EKO")).unwrap();
                         let name = rows[title].find("EKO").unwrap();
                         assert!(rows[title][..name].contains(['▀', '▄']));
