@@ -590,89 +590,57 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
     (rows, selected, numbers)
 }
 
-// A smaller version of the journal's halftone mark for the speaker portrait.
-fn portrait(f: &mut Frame, area: Rect, frame: u8) {
-    let pixel = |x: u16, y: u16| {
-        let dx = x.abs_diff(8);
-        let dy = y.abs_diff(8);
-        let r = dx * dx + dy * dy;
-        let radius = u16::from(frame) + 3;
-        let ripple = (radius - 1).pow(2) <= r && r < (radius + 1).pow(2);
-        if r <= 9 {
-            PAPER
-        } else if r <= 36 && (dx + dy).is_multiple_of(2) {
-            if ripple { PAPER } else { LINK }
-        } else if r <= 72 && dx.is_multiple_of(2) && dy.is_multiple_of(2) {
-            if ripple { PAPER } else { MUTE }
-        } else {
-            Color::Reset
+// Six pixel rows fit into three terminal rows beside the speaker's name.
+fn speaker_mark(f: &mut Frame, x: u16, y: u16, frame: u8) {
+    let pixel = |col: u16, row: u16| {
+        let dx = col.abs_diff(3);
+        let dy = (row * 2).abs_diff(5);
+        let brighten = |at, base, peak| if frame.abs_diff(at) <= 1 { peak } else { base };
+        match (dx, dy) {
+            (0 | 1, 1) => PAPER,
+            (0, 3) => brighten(1, LINK, PAPER),
+            (2, 3) | (1, 5) => brighten(3, MUTE, PAPER),
+            (3, 1) => brighten(5, MUTE, LINK),
+            _ => Color::Reset,
         }
     };
-    for y in (0..17).step_by(2) {
-        let row = (0..17)
-            .map(|x| half_block(pixel(x, y), pixel(x, y + 1)))
+    for row in 0..3 {
+        let dots = (0..7)
+            .map(|col| half_block(pixel(col, row * 2), pixel(col, row * 2 + 1)))
             .collect::<Vec<_>>();
-        line(f, area.x + 2, area.y + 1 + y / 2, 17, Line::from(row));
+        line(f, x, y + row, 7, Line::from(dots));
     }
 }
 
 fn dialogue(f: &mut Frame, a: &App, step: u8) {
     let screen = f.area();
-    let w = if screen.width >= 60 {
-        (screen.width - 4).min(82)
-    } else {
-        screen.width
-    };
-    let wide = w >= 68 && screen.height >= 11;
-    let h = screen.height.min(11);
+    let w = screen.width.min(54);
+    let pad = if w < 34 { 1 } else { 3 };
+    let width = w - 2 * pad;
+    let tiny = width < 28;
+    // Reserve two extra lines for wrapping in narrower windows.
+    let body_rows = if width >= 42 { 4 } else { 6 };
+    let h = screen.height.min(body_rows + 8);
     let x = (screen.width - w) / 2;
     let y = (screen.height - h) / 2;
-    let left = if wide { 20 } else { 0 };
-    let top = if wide { 3 } else { 0 };
-    let frame = Block::bordered().fg(PAPER).bg(PANEL);
-    let text_box = Rect::new(x + left, y + top, w - left, h - top);
-    f.render_widget(Clear, text_box);
-    f.render_widget(frame.clone(), text_box);
-    let plate = Style::new().bg(BAR).fg(PAPER);
-    if wide {
-        let face = Rect::new(x, y, 21, h);
-        let name = Rect::new(x + left, y + 1, 11, 3);
-        f.render_widget(Clear, face);
-        f.render_widget(frame.clone(), face);
-        portrait(f, face, a.speech_frame);
-        f.render_widget(Clear, name);
-        f.render_widget(frame, name);
-        line(
-            f,
-            name.x + 1,
-            name.y + 1,
-            9,
-            "   EKO   ".set_style(plate).bold(),
-        );
-        for (cx, cy, c) in [
-            (name.x, name.y, "├"),
-            (name.x, text_box.y, "├"),
-            (name.right() - 1, text_box.y, "┴"),
-            (name.x, text_box.bottom() - 1, "┴"),
-        ] {
-            line(f, cx, cy, 1, c.fg(PAPER));
-        }
-    } else {
-        line(f, x + 2, y, 7, " ◉ EKO ".set_style(plate));
-    }
-    if w >= 24 {
-        let progress = match step {
-            0 => " ◆ ◇ ◇ ",
-            1 => " ◇ ◆ ◇ ",
-            _ => " ◇ ◇ ◆ ",
-        };
-        line(f, x + w - 9, text_box.y, 7, progress.fg(PAPER));
-    }
-    let pad = if w < 34 { 1 } else { 3 };
-    let tx = text_box.x + pad;
-    let width = text_box.width - 2 * pad;
+    let tx = x + pad;
     let footer = y + h - 2;
-    let tiny = width < 28;
+    let rect = Rect::new(x, y, w, h);
+    f.render_widget(Clear, rect);
+    f.render_widget(Block::bordered().fg(PAPER).bg(PANEL), rect);
+
+    let full_mark = h >= body_rows + 6;
+    let header = if full_mark { y + 2 } else { y };
+    if full_mark {
+        speaker_mark(f, tx, y + 1, a.speech_frame);
+        line(f, tx + 9, header, 3, "EKO".fg(PAPER).bold());
+    } else {
+        line(f, tx, header, 7, " ◉ EKO ".fg(PAPER).bold());
+    }
+    if width >= 21 {
+        let progress = ["◆ ◇ ◇", "◇ ◆ ◇", "◇ ◇ ◆"][step as usize];
+        line(f, tx + width - 5, header, 5, progress.fg(LINK));
+    }
     let message = match (step, tiny) {
         (0, false) => {
             "Hi, I'm Eko. Let's log a moment.\n\nType a thought and press Enter.\nI'll add the time."
@@ -685,8 +653,12 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
         (1, true) => "Try a line. I won't save it.",
         (_, true) => "/ for commands\n/open for past days",
     };
-    let start = text_box.y + if wide { 2 } else { 1 };
-    let end = footer - u16::from(step == 1);
+    let start = if full_mark {
+        (y + 5).min(footer - body_rows)
+    } else {
+        y + 1
+    };
+    let end = (start + body_rows).min(footer) - u16::from(step == 1);
     let mut body = Rect::new(tx, start, width, end - start);
     if step == 2 {
         line(f, tx, body.y, width, a.practice.clone().fg(PAPER));

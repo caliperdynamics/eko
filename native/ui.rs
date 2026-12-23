@@ -1426,8 +1426,17 @@ mod tests {
                             && screen.contains("Esc"),
                         "{screen}"
                     );
-                    if w >= 72 {
-                        assert!(screen.contains("├─────────┴") && screen.contains("▀"));
+                    assert_eq!(screen.matches('┌').count(), 1);
+                    assert_eq!(screen.matches('┘').count(), 1);
+                    if w >= 40 {
+                        let title = rows.iter().position(|r| r.contains("EKO")).unwrap();
+                        let name = rows[title].find("EKO").unwrap();
+                        assert!(rows[title][..name].contains(['▀', '▄']));
+                        assert!(
+                            rows[title + 2..]
+                                .iter()
+                                .any(|r| r.contains(["Eko", "practice", "Tea"][step as usize]))
+                        );
                     }
                     match step {
                         0 => assert!(screen.contains("time."), "{screen}"),
