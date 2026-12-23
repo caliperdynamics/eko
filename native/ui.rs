@@ -35,13 +35,12 @@ pub enum Mode {
 }
 use Mode::*;
 pub type Command = (&'static str, &'static str);
-const COMMANDS: [Command; 13] = [
+const COMMANDS: [Command; 12] = [
     (
         "tree",
         "Navigate, branch, edit, or label entries in this day",
     ),
-    ("archive", "Open archive of past journals"),
-    ("open", "Alias for /archive"),
+    ("open", "Open a journal by date"),
     ("prev", "Jump to the linked previous journal (or prior day)"),
     ("next", "Jump to the next newer journal"),
     ("today", "Return to today's journal"),
@@ -425,7 +424,7 @@ impl App {
                 self.trash = Deleted::list()?;
                 self.mode = Trash;
             }
-            "archive" | "open" => {
+            "open" => {
                 self.archive.clear();
                 for d in days(&self.dir)?.into_iter().rev() {
                     let info = match Day::load(&self.dir, &d) {
@@ -820,11 +819,7 @@ impl App {
                     self.command_mode = false;
                     self.editor = field(&self.carried.take().unwrap_or_default());
                 }
-                self.command(if k.code == Char('t') {
-                    "tree"
-                } else {
-                    "archive"
-                })?
+                self.command(if k.code == Char('t') { "tree" } else { "open" })?
             }
             Esc if !self.edit.is_null() => {
                 self.edit = V::Null;
@@ -1852,7 +1847,7 @@ mod tests {
                 let b = t.backend().buffer();
                 let row = |y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>();
                 assert_eq!(row(16).trim_end(), format!("   {expected}"));
-                assert_eq!(row(22).trim_end(), "     (1/11)");
+                assert_eq!(row(22).trim_end(), "     (1/10)");
                 assert_eq!(b[(1, 11)].symbol(), "┌");
                 assert_eq!(b[(w - 2, 15)].symbol(), "┘");
                 assert_eq!(b[(1, 11)].fg, Color::Rgb(74, 74, 74));
@@ -1881,11 +1876,16 @@ mod tests {
             assert_eq!(b[(3, 21)].symbol(), "→");
             assert_eq!(b[(6, 22)].symbol(), "1");
             a.key(KeyEvent::new(Down, M::NONE))?;
-            a.key(KeyEvent::new(Char('a'), M::NONE))?;
-            a.key(KeyEvent::new(Char('r'), M::NONE))?;
-            assert_eq!(a.options()[0].0, "archive");
+            assert!(!a.options().iter().any(|(name, _)| *name == "archive"));
+            a.key(KeyEvent::new(Char('o'), M::NONE))?;
+            assert_eq!(a.options()[0].0, "open");
             a.key(KeyEvent::new(Tab, M::NONE))?;
-            assert_eq!(a.draft(), "/archive");
+            assert_eq!(a.draft(), "/open");
+            a.process(press(Enter))?;
+            assert!(a.mode == Archive);
+            a.process(press(Esc))?;
+            a.process(Event::Key(KeyEvent::new(Char('o'), M::CONTROL)))?;
+            assert!(a.mode == Archive);
             Ok(())
         })
     }

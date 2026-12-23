@@ -476,7 +476,7 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("Ctrl+C", "Clear the shared draft or cancel a local edit"),
         ("/help", "Show this menu"),
         ("/tree", "Branches, edit, label, delete (Ctrl+T)"),
-        ("/archive", "Past journals (Ctrl+O, /open)"),
+        ("/open", "Open a journal by date (Ctrl+O)"),
         ("/prev", "Linked previous journal, or the prior day"),
         ("/next", "Next newer journal"),
         ("/today", "Return to today"),

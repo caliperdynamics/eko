@@ -13,7 +13,7 @@ Usage:
 
 In-TUI commands:
   /tree    Navigate branches; on today, edit, label, or delete (Ctrl+T)
-  /archive Open archive of past journals (Ctrl+O, alias: /open)
+  /open    Open a journal by date (Ctrl+O)
   /recover Recover an unfinished edit or older draft
   /trash   Restore an entry to its original day for up to 30 days
   /prev    Jump to the linked previous journal (or prior day)
