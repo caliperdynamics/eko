@@ -9,6 +9,7 @@ name = "eko"
 path = "native/main.rs"
 
 [dependencies]
+eko_core = { path = "../eko_core", version = "=0.1.0" }
 anyhow = "1"
 chrono = "0.4"
 crossterm = "0.28"

@@ -1,5 +1,7 @@
 # Eko for Rust and Ratatui
 
+This development branch uses the shared Rust library in a sibling checkout at `../eko_core`. Keep `eko`, `eko_core` and `eko_ios` together under one directory. Before releasing this branch, supply the shared checkout in CI or pin its published Git revision.
+
 Build from the repository root with stable Rust and Cargo. The executable runs without Node.js or Cargo. The installer downloads a precompiled release. The npm scripts build the legacy TypeScript implementation for compatibility tests.
 
 ```sh

@@ -186,6 +186,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crossterm",
+ "eko_core",
  "notify",
  "ratatui",
  "regex",
@@ -194,6 +195,18 @@ dependencies = [
  "tui-textarea",
  "unicode-segmentation",
  "unicode-width 0.2.0",
+ "uuid",
+]
+
+[[package]]
+name = "eko_core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 
