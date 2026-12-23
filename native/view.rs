@@ -15,10 +15,10 @@ const fn gray(n: u8) -> Color {
 }
 const PAPER: Color = gray(244);
 const MUTE: Color = gray(138);
-const BODY: Color = gray(228);
+// Charcoal Atelier, shared with the iPhone journal.
+const FIELD: Color = gray(22);
+const BODY: Color = Color::Rgb(214, 210, 204);
 const BAR: Color = gray(74);
-// Eko leaves the writing surface to the terminal. Only popup panels
-// paint an opaque black field over the dimmed journal.
 const PANEL: Color = gray(0);
 const HAIRLINE: Color = gray(58);
 const LINK: Color = gray(189);
@@ -300,7 +300,7 @@ fn commands(f: &mut Frame, options: &[Command], choice: usize, inner: u16) -> u1
                 if selected {
                     inverse()
                 } else {
-                    Style::new().fg(Color::Reset)
+                    Style::new().fg(BODY)
                 },
             ),
         );
@@ -468,7 +468,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
             };
             line(f, 4, y, 1, glyph);
         }
-        line(f, 6, y, inner, s.fg(if past { MUTE } else { Color::Reset }));
+        line(f, 6, y, inner, s.fg(if past { MUTE } else { BODY }));
     }
     if a.mode == Write {
         f.set_cursor_position((6 + cursor.1 as u16, top + 2 + (cursor.0 - skip) as u16))
@@ -495,6 +495,9 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
 }
 pub fn draw(f: &mut Frame, a: &mut App) {
     let area = f.area();
+    // Include empty rows and gutters, even while resizing.
+    f.buffer_mut()
+        .set_style(area, Style::new().fg(BODY).bg(FIELD));
     if area.width < 16 || area.height < 9 {
         return;
     }
@@ -504,13 +507,10 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     }
     if a.mode != Write {
         for c in &mut f.buffer_mut().content {
-            // The original scrim also dims terminal-default text after ANSI resets.
-            if c.fg == Color::Reset {
-                c.fg = PAPER;
-            }
             for color in [&mut c.fg, &mut c.bg] {
-                if let Color::Rgb(v, ..) = *color {
-                    *color = gray(((v as u16 * 58 + 122) / 244) as u8)
+                if let Color::Rgb(r, g, b) = *color {
+                    let dim = |v: u8| ((u16::from(v) * 58 + 122) / 244) as u8;
+                    *color = Color::Rgb(dim(r), dim(g), dim(b));
                 }
             }
         }
@@ -657,7 +657,13 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
     let footer = y + h - 2;
     let rect = Rect::new(x, y, w, h);
     f.render_widget(Clear, rect);
-    f.render_widget(Block::bordered().fg(PAPER).bg(PANEL), rect);
+    f.render_widget(
+        Block::bordered()
+            .fg(BODY)
+            .bg(PANEL)
+            .border_style(Style::new().fg(PAPER)),
+        rect,
+    );
 
     let full_mark = h >= body_rows + 6;
     let header = if full_mark { y + 2 } else { y };
@@ -762,7 +768,13 @@ fn overlay(f: &mut Frame, a: &App) {
     let y = (screen.height - h) / 2;
     let rect = Rect::new(x, y, w, h);
     f.render_widget(Clear, rect);
-    f.render_widget(Block::bordered().fg(PAPER).bg(PANEL), rect);
+    f.render_widget(
+        Block::bordered()
+            .fg(BODY)
+            .bg(PANEL)
+            .border_style(Style::new().fg(PAPER)),
+        rect,
+    );
     let (title, help) = match a.mode {
         Dir => ("JOURNAL DIRECTORY", "Enter confirm | Esc cancel"),
         Delete => ("DELETE ENTRY", "Enter delete | Esc cancel"),

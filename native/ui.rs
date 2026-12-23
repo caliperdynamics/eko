@@ -1964,9 +1964,9 @@ mod tests {
                 assert_eq!(b[(w - 2, 15)].symbol(), "┘");
                 assert_eq!(b[(1, 11)].fg, Color::Rgb(74, 74, 74));
                 assert_eq!(b[(6, 13)].symbol(), "/");
-                assert_eq!(b[(6, 13)].fg, Color::Reset);
-                assert_eq!(b[(6, 13)].bg, Color::Reset);
-                assert_eq!(b[(5, 17)].fg, Color::Reset);
+                assert_eq!(b[(6, 13)].fg, Color::Rgb(214, 210, 204));
+                assert_eq!(b[(6, 13)].bg, Color::Rgb(22, 22, 22));
+                assert_eq!(b[(5, 17)].fg, Color::Rgb(214, 210, 204));
                 for x in 0..w {
                     let c = &b[(x, 16)];
                     if (3..3 + expected.chars().count() as u16).contains(&x) {
@@ -1974,7 +1974,7 @@ mod tests {
                         assert_eq!(c.fg, Color::Rgb(17, 17, 17));
                         assert!(!c.modifier.contains(Modifier::BOLD));
                     } else {
-                        assert_eq!(c.bg, Color::Reset)
+                        assert_eq!(c.bg, Color::Rgb(22, 22, 22))
                     }
                 }
                 if w > 50 {
@@ -2063,9 +2063,9 @@ mod tests {
             use ratatui::style::Color;
             assert_eq!(b[(24, 4)].symbol(), "f");
             assert_eq!(b[(1, 0)].fg, Color::Rgb(244, 244, 244));
-            assert_eq!(b[(7, 0)].fg, Color::Rgb(228, 228, 228));
-            assert_eq!(b[(24, 4)].bg, Color::Reset);
-            assert_eq!(b[(24, 4)].fg, Color::Rgb(228, 228, 228));
+            assert_eq!(b[(7, 0)].fg, Color::Rgb(214, 210, 204));
+            assert_eq!(b[(24, 4)].bg, Color::Rgb(22, 22, 22));
+            assert_eq!(b[(24, 4)].fg, Color::Rgb(214, 210, 204));
             assert_eq!(b[(24, 3)].fg, Color::Rgb(138, 138, 138));
             assert_eq!(b[(30, 4)].fg, Color::Rgb(189, 189, 189));
             assert_eq!(b[(24, 5)].symbol(), " ");
@@ -2080,8 +2080,9 @@ mod tests {
             assert_eq!(b[(20, 13)].bg, Color::Rgb(74, 74, 74));
             assert_eq!(b[(20, 14)].bg, Color::Rgb(0, 0, 0));
             assert_eq!(b[(1, 0)].fg, Color::Rgb(58, 58, 58));
-            assert_eq!(b[(1, 0)].bg, Color::Reset);
-            for (w, h) in [(16, 9), (40, 16), (80, 24), (112, 34)] {
+            assert_eq!(b[(1, 0)].bg, Color::Rgb(5, 5, 5));
+            assert_eq!(b[(7, 0)].fg, Color::Rgb(51, 50, 48));
+            for (w, h) in [(12, 8), (16, 9), (40, 16), (80, 24), (112, 34)] {
                 let mut t = Terminal::new(TestBackend::new(w, h))?;
                 for mode in [
                     Tree,
@@ -2096,6 +2097,14 @@ mod tests {
                 ] {
                     a.mode = mode;
                     t.draw(|f| view::draw(f, &mut a))?;
+                    let buffer = t.backend().buffer();
+                    for cell in &buffer.content {
+                        assert_ne!(cell.bg, Color::Reset, "unpainted background at {w}x{h}");
+                        assert_ne!(cell.fg, Color::Reset, "terminal foreground at {w}x{h}");
+                    }
+                    if mode == Write {
+                        assert_eq!(buffer[(0, h - 1)].bg, Color::Rgb(22, 22, 22));
+                    }
                 }
             }
             Ok(())

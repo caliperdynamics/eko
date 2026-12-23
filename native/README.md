@@ -9,6 +9,10 @@ cargo build --locked --release
 ./target/release/eko help
 ```
 
+## Appearance
+
+Eko draws the journal with a charcoal background (`#161616`) and warm text (`#D6D2CC`) in the alternate screen. For the closest match to the iPhone app, use a terminal with 24-bit RGB support and set its font to Monaco at 14 pt. The terminal controls the font, cursor, window padding and any color adjustments. Eko leaves your terminal settings unchanged and honors `NO_COLOR`.
+
 ## Try a private test journal
 
 The two implementations normally share the same configuration and daily files. For an isolated trial, run the following commands in a terminal and accept the proposed folder. The shell variable keeps the same trial journal available for the rest of this session.
