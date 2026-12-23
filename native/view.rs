@@ -1,6 +1,6 @@
 use crate::{
     store::*,
-    ui::{App, Mode::*},
+    ui::{App, Command, Mode::*},
 };
 use ratatui::style::Styled;
 use ratatui::{
@@ -73,21 +73,36 @@ fn prose(text: &str, width: usize) -> Vec<Row> {
     for raw in text.lines() {
         let mut row = Line::default();
         for token in raw.split_inclusive(char::is_whitespace) {
-            let style = if ["#", "http://", "https://"]
-                .iter()
-                .any(|p| token.starts_with(*p))
-            {
-                Style::new().fg(gray(189)).underlined()
-            } else {
-                Style::new().fg(BODY)
-            };
+            // Keep brackets, punctuation and following spaces in the body ink.
+            static INLINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"(?:^|\()(#[a-zA-Z0-9][a-zA-Z0-9/_-]*|https?://[^\s]+)").unwrap()
+            });
+            let highlight = INLINE.captures(token).and_then(|c| c.get(1)).map(|m| {
+                let end = m
+                    .as_str()
+                    .trim_end_matches(['.', ',', ';', ')', ']', '!', '?'])
+                    .len();
+                m.start()..m.start() + end
+            });
             if row.width() + token.trim_end().width() > width && row.width() > 0 {
                 out.push(row);
                 row = Line::default()
             }
             let mut chunk = String::new();
             let mut used = row.width();
-            for c in token.chars() {
+            let mut style = Style::new().fg(BODY);
+            for (idx, c) in token.char_indices() {
+                let next = if highlight.as_ref().is_some_and(|r| r.contains(&idx)) {
+                    Style::new().fg(gray(189)).underlined()
+                } else {
+                    Style::new().fg(BODY)
+                };
+                if next != style {
+                    if !chunk.is_empty() {
+                        row.push_span(Span::styled(std::mem::take(&mut chunk), style))
+                    }
+                    style = next;
+                }
                 let n = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
                 if used + n > width {
                     if c.is_whitespace() {
@@ -107,6 +122,15 @@ fn prose(text: &str, width: usize) -> Vec<Row> {
     }
     out
 }
+fn day_label(d: &str) -> String {
+    date(d).map_or_else(|_| d.to_owned(), |n| n.format("%Y-%m-%d (%a)").to_string())
+}
+fn short_path(a: &App) -> String {
+    match std::env::var_os("HOME").and_then(|p| a.dir.strip_prefix(p).ok()) {
+        Some(rel) => format!("~/{}", rel.display()),
+        None => a.dir.display().to_string(),
+    }
+}
 fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
     let w = f.area().width;
     let width = w.saturating_sub(4).min(92);
@@ -117,8 +141,9 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
     if a.dev {
         left.push("[DEV] ".fg(MUTE))
     }
-    let weekday = date(&day.date).unwrap().format("%a");
-    left.push(format!("· {} ({weekday}) ", day.date).fg(BODY));
+
+    left.push("· ".fg(MUTE));
+    left.push(format!("{} ", day_label(&day.date)).fg(BODY));
     if a.past() {
         left.push(" PAST ".set_style(inverse()))
     }
@@ -151,24 +176,45 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
     }
     line(f, 0, 1, w, "─".repeat(w as usize).fg(gray(58)));
     let height = bottom.saturating_sub(3) as usize;
+    let mut intro = Vec::new();
+    if let Some(prev) = day.header["continuedFrom"]["date"].as_str() {
+        intro.push(Line::from(vec![
+            "↳ continued from ".fg(MUTE),
+            day_label(prev).fg(gray(189)).underlined(),
+            " (/prev)".fg(MUTE),
+        ]));
+        intro.push(Line::default());
+    }
     if active.is_empty() {
-        let mut rows = if height >= 20 {
+        let available = height.saturating_sub(intro.len());
+        for (i, l) in intro.into_iter().take(height).enumerate() {
+            line(f, x, 3 + i as u16, width, l)
+        }
+        let top = bottom.saturating_sub(available as u16);
+        if a.past() {
+            f.render_widget(Paragraph::new("No entries on this branch. Press /tree to inspect branches or /today to return.").fg(MUTE).wrap(Wrap{trim:true}),Rect::new(x,top,width,available as u16));
+            return;
+        }
+        let mut rows = if available >= 21 && width >= 25 {
             logo()
         } else {
-            vec!["EKO".fg(PAPER).into()]
+            vec!["EKO".fg(PAPER).bold().into()]
         };
-        rows.push(
-            format!(
-                "eko v{} · {} · {}",
-                env!("CARGO_PKG_VERSION"),
-                day.date,
-                a.dir.display()
-            )
-            .fg(MUTE)
-            .into(),
+        let meta = format!(
+            "v{} · {} · {}",
+            env!("CARGO_PKG_VERSION"),
+            day_label(&day.date),
+            short_path(a)
         );
-        rows.push("Write below and press Enter to log.".fg(MUTE).into());
-        let y = 3 + height.saturating_sub(rows.len()) / 2;
+        if available >= 5 {
+            rows.push(Line::default())
+        }
+        rows.push(meta.fg(MUTE).into());
+        if available >= 5 {
+            rows.push(Line::default())
+        }
+        rows.push("Write below and press Enter to log.".fg(BAR).into());
+        let y = top as usize + available.saturating_sub(rows.len()) / 2;
         for (i, l) in rows.into_iter().enumerate() {
             if i + y < bottom as usize {
                 line(f, 0, (i + y) as u16, w, l.centered())
@@ -176,7 +222,7 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
         }
         return;
     }
-    let mut rows = vec![];
+    let mut rows: Vec<_> = intro.iter().collect();
     for &i in &active {
         let e = &day.entries[i];
         let key = strval(&e["id"]);
@@ -217,6 +263,59 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
         line(f, x, 3 + j as u16, width, (*row).clone())
     }
 }
+// Match the Pi editor's inset suggestion list. Only the selected text is inverted.
+fn commands(f: &mut Frame, options: &[Command], choice: usize, inner: u16) -> u16 {
+    let h = f.area().height;
+    let capacity = (h - 9).min(7) as usize;
+    if options.is_empty() || capacity == 0 {
+        return 1;
+    }
+    let counter = options.len() > capacity.min(6) && capacity > 1;
+    let visible = options.len().min(6).min(capacity - usize::from(counter));
+    let height = visible as u16 + u16::from(counter);
+    let choice = choice.min(options.len() - 1);
+    let start = choice
+        .saturating_sub(visible / 2)
+        .min(options.len() - visible);
+    let y = h - height - 1;
+    for (offset, &(name, description)) in options[start..start + visible].iter().enumerate() {
+        let selected = start + offset == choice;
+        let prefix = if selected { "→ " } else { "  " };
+        let mut text = format!("{prefix}/{name}");
+        let mut row = Line::default();
+        if inner > 40 {
+            text = format!("{text:<14}");
+            let detail: String = description.chars().take((inner - 16) as usize).collect();
+            if selected {
+                text.push_str(&detail)
+            } else {
+                row.push_span(detail.fg(MUTE))
+            }
+        }
+        row.spans.insert(
+            0,
+            Span::styled(
+                text,
+                if selected {
+                    inverse()
+                } else {
+                    Style::new().fg(PAPER)
+                },
+            ),
+        );
+        line(f, 3, y + offset as u16, inner.saturating_sub(2), row);
+    }
+    if counter {
+        line(
+            f,
+            3,
+            h - 2,
+            inner,
+            format!("  ({}/{})", choice + 1, options.len()).fg(MUTE),
+        )
+    }
+    height
+}
 fn editor(f: &mut Frame, a: &App) -> u16 {
     let Rect {
         width: w,
@@ -225,9 +324,10 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
     } = f.area();
     let past = a.past() && a.edit.is_null();
     let options = a.options();
-    let menu = options.len().min(5).min((h - 8) as usize) as u16;
+    let inner = w - 10;
+    let menu = commands(f, &options, a.choice, inner);
     let cap = (h - menu - 7).clamp(1, 12);
-    let width = (w - 8) as usize;
+    let width = inner as usize;
     let mut rows = vec![];
     let (cy, cx) = a.editor.cursor();
     let mut cursor = (0, 0);
@@ -260,46 +360,54 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
     let title = if past {
         format!(" READ ONLY · {} ", a.day.date).fg(MUTE)
     } else if !a.edit.is_null() {
-        format!(" REVISING {} ", &strval(&a.edit["ts"])[11..16]).set_style(inverse())
+        let time = &strval(&a.edit["ts"])[11..16];
+        if w >= 38 {
+            format!(" ✎ EDITING {time} · Esc cancel ")
+        } else {
+            format!(" ✎ {time} ")
+        }
+        .set_style(inverse())
     } else {
-        format!(" {} ", &stamp()[11..16]).fg(PAPER)
+        format!(" {} ", &stamp()[11..16]).fg(PAPER).bold()
     };
     f.render_widget(
         Block::bordered()
             .border_style(Style::new().fg(border))
             .title(Line::from(vec!["─".fg(border), title])),
-        Rect::new(0, top, w, visible + 4),
+        Rect::new(1, top, w - 2, visible + 4),
     );
     let skip = (cursor.0 + 1).saturating_sub(visible as usize);
+    let below = rows.len().saturating_sub(skip + visible as usize);
+    for (y, count, arrow) in [(top, skip, "↑"), (top + visible + 3, below, "↓")] {
+        if count > 0 {
+            let note = format!(" {arrow}{count} ");
+            let n = note.width() as u16;
+            if y != top || n + 33 < w {
+                line(f, w - 2 - n, y, n, note.fg(MUTE))
+            }
+        }
+    }
     for (i, s) in rows
         .into_iter()
         .skip(skip)
         .take(visible as usize)
         .enumerate()
     {
-        let prefix = if i + skip == 0 { "> " } else { "  " };
-        line(
-            f,
-            3,
-            top + 2 + i as u16,
-            w - 6,
-            format!("{prefix}{s}").fg(if past { MUTE } else { BODY }),
-        )
+        let y = top + 2 + i as u16;
+        if i == 0 {
+            let glyph = if past {
+                ">".fg(MUTE)
+            } else if a.edit.is_null() {
+                ">".fg(PAPER).bold()
+            } else {
+                ">".fg(PAPER)
+            };
+            line(f, 4, y, 1, glyph);
+        }
+        line(f, 6, y, inner, s.fg(if past { MUTE } else { PAPER }));
     }
     if a.mode == Write {
-        f.set_cursor_position((5 + cursor.1 as u16, top + 2 + (cursor.0 - skip) as u16))
-    }
-    let start = (a.choice + 1).saturating_sub(menu as usize);
-    for (i, cmd) in options.iter().enumerate().skip(start).take(menu as usize) {
-        let style = if i == a.choice {
-            inverse()
-        } else {
-            Style::new().fg(MUTE)
-        };
-        f.render_widget(
-            Paragraph::new(format!("  /{cmd}")).style(style),
-            Rect::new(0, h - menu - 1 + (i - start) as u16, w, 1),
-        )
+        f.set_cursor_position((6 + cursor.1 as u16, top + 2 + (cursor.0 - skip) as u16))
     }
     let hint = if !a.notice.is_empty() {
         a.notice.clone()
@@ -308,10 +416,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
     } else {
         "Shift+Enter: newline | /help: commands | /quit: quit".into()
     };
-    let path = match std::env::var_os("HOME").and_then(|p| a.dir.strip_prefix(p).ok()) {
-        Some(rel) => format!("~/{} ", rel.display()),
-        None => format!("{} ", a.dir.display()),
-    };
+    let path = format!("{} ", short_path(a));
     if hint.width() + path.width() + 4 < w as usize {
         line(f, 0, h - 1, w, Line::from(path).fg(MUTE).right_aligned())
     }
@@ -322,7 +427,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
         w,
         format!(" {hint}").fg(if a.notice.is_empty() { MUTE } else { PAPER }),
     );
-    top
+    top.saturating_sub(1)
 }
 pub fn draw(f: &mut Frame, a: &mut App) {
     let area = f.area();
@@ -345,14 +450,137 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         overlay(f, a)
     }
 }
+fn help_rows(dev: bool, width: u16) -> Vec<Row> {
+    let mut rows = vec![
+        Line::from(format!("v{}", env!("CARGO_PKG_VERSION")))
+            .fg(PAPER)
+            .bold(),
+        Line::from("─".repeat(width as usize)).fg(gray(58)),
+        Line::default(),
+    ];
+    for (key, detail) in [
+        ("Enter", "Add an entry on today"),
+        ("Shift+Enter", "Newline inside an entry"),
+        ("Ctrl+C", "Clear the draft, or cancel an edit"),
+        ("/help", "Show this menu"),
+        ("/tree", "Branches, edit, label, delete (Ctrl+T)"),
+        ("/archive", "Past journals (Ctrl+O, /open)"),
+        ("/prev", "Linked previous journal, or the prior day"),
+        ("/next", "Next newer journal"),
+        ("/today", "Return to today"),
+        ("/dir", "Change the journal directory"),
+        ("/tutorial", "Replay the first-run dialog"),
+        ("/reload", "Reload the latest build (Ctrl+R)"),
+        ("/quit", "Exit eko"),
+    ] {
+        if dev || !matches!(key, "/tutorial" | "/reload") {
+            rows.push(Line::from(vec![
+                format!("{key:<15}").fg(PAPER),
+                detail.fg(MUTE),
+            ]))
+        }
+    }
+    rows.push(Line::default());
+    rows.push(Line::from("Past days are read-only. /today writes again.").fg(MUTE));
+    rows
+}
+
+fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
+    let mut rows = vec![];
+    let mut selected = 0;
+    let mut numbers = vec![];
+    if a.mode == Archive {
+        for (idx, (d, info)) in a.archive_rows().into_iter().enumerate() {
+            let open = d == &a.day.date;
+            let badge = match (d == &a.current, open) {
+                (true, true) => " (today, open)",
+                (false, true) => " (open)",
+                (true, false) => " (today)",
+                _ => "",
+            };
+            rows.push(Line::from(vec![
+                day_label(d).fg(if open { PAPER } else { BODY }),
+                format!("{badge}  {info}").fg(MUTE),
+            ]));
+            numbers.push(idx + 1)
+        }
+        return (rows, a.selected, numbers);
+    }
+    let active: HashSet<_> = a.day.active().into_iter().collect();
+    for (idx, (i, prefix)) in a.tree_rows().into_iter().enumerate() {
+        let e = &a.day.entries[i];
+        if idx > 0 && a.filter.is_empty() && prefix.ends_with("─ ") {
+            let caption = a.day.caption(i);
+            let mut rule = Line::default();
+            if !caption.is_empty() {
+                rule.push_span("── ".fg(MUTE));
+                rule.push_span(format!("{caption} ").fg(PAPER))
+            }
+            rule.push_span("─".repeat(width as usize).fg(MUTE));
+            rows.push(rule);
+            numbers.push(idx + 1);
+        }
+        if idx == a.selected {
+            selected = rows.len()
+        }
+        let on = active.contains(&i);
+        let mark = if e["id"] == a.day.leaf {
+            "●"
+        } else if on {
+            "•"
+        } else {
+            "◦"
+        };
+        let text = strval(&e["text"]);
+        let snippet = text.lines().next().unwrap_or("").trim();
+        let mut row = Line::from(vec![
+            prefix.fg(MUTE),
+            mark.fg(if on { PAPER } else { MUTE }),
+            format!(" [{}] ", &strval(&e["ts"])[11..16]).fg(MUTE),
+            snippet.to_owned().fg(if on { BODY } else { MUTE }),
+        ]);
+        if text.contains('\n') {
+            row.push_span(" ↵".fg(MUTE))
+        }
+        if !a.day.label(i).is_empty() {
+            row.push_span(format!(" [{}]", a.day.label(i)).fg(if on { PAPER } else { MUTE }))
+        }
+        if !e["editedAt"].is_null() || !e["revises"].is_null() || !e["history"].is_null() {
+            row.push_span(" ✎".fg(MUTE))
+        }
+        rows.push(row);
+        numbers.push(idx + 1)
+    }
+    (rows, selected, numbers)
+}
+
 fn overlay(f: &mut Frame, a: &App) {
     let screen = f.area();
-    let w = screen.width.saturating_sub(2).min(102);
+    let w = screen.width.min(102);
+    let listing = matches!(a.mode, Tree | Archive | Filter);
+    let filtered = matches!(a.mode, Archive | Filter) || a.mode == Tree && !a.filter.is_empty();
+    let (rows, selected, numbers) = if listing {
+        list_rows(a, w - 4)
+    } else {
+        (vec![], 0, vec![])
+    };
+    let max_rows = if a.mode == Archive {
+        (screen.height / 2).saturating_sub(2).max(5)
+    } else {
+        (screen.height as f32 * 0.55) as u16 - 2
+    };
+    let visible = rows.len().clamp(1, max_rows as usize) as u16;
     let h = screen.height.saturating_sub(2).min(match a.mode {
         Tutorial(_) => 27,
         Dir | Label | Delete => 10,
-        Help => 21,
-        _ => 36,
+        Help => {
+            if a.dev {
+                24
+            } else {
+                22
+            }
+        }
+        _ => 5 + visible + if filtered { 2 } else { 0 },
     });
     let x = (screen.width - w) / 2;
     let y = (screen.height - h) / 2;
@@ -360,20 +588,35 @@ fn overlay(f: &mut Frame, a: &App) {
     f.render_widget(Clear, rect);
     f.render_widget(Block::bordered().fg(PAPER).bg(FIELD), rect);
     let (title, help) = match a.mode {
-        Tutorial(_) => ("EKO", "Enter continue  ·  Esc skip"),
-        Dir => ("JOURNAL DIRECTORY", "Enter confirm  ·  Esc cancel"),
-        Delete => ("DELETE ENTRY", "Enter delete  ·  Esc cancel"),
-        Label => ("LABEL", "Enter save  ·  Esc cancel"),
-        Archive => ("ARCHIVE", "↑↓ move  ·  Enter open  ·  Esc close"),
-        Help => ("EKO  ·  HELP", "Esc close"),
-        _ if a.past() => (
-            "TREE  ·  READ ONLY",
-            "Enter view  ·  / filter  ·  Esc close",
-        ),
+        Tutorial(_) => ("EKO", "Enter continue | Esc skip"),
+        Dir => ("JOURNAL DIRECTORY", "Enter confirm | Esc cancel"),
+        Delete => ("DELETE ENTRY", "Enter delete | Esc cancel"),
+        Label => ("LABEL", "Enter save label | Esc cancel"),
+        Archive => ("ARCHIVE", "↑/↓ select | Enter open day | Esc cancel"),
+        Help => ("HELP", "Esc close"),
+        Filter => ("TREE", "Type to filter | Enter browse | Esc clear"),
+        Tree if a.past() => ("TREE", "Enter view | / filter | Esc close | read-only"),
         _ => (
             "TREE",
-            "Enter switch  ·  e edit  ·  l label  ·  d delete  ·  / filter  ·  Esc close",
+            "Enter switch | e edit | l label | d delete | / filter | Esc close",
         ),
+    };
+    let title = match a.mode {
+        Tree | Filter => {
+            let n = a.day.branches();
+            format!(
+                "TREE | {} ({} entries, {n} {})",
+                day_label(&a.day.date),
+                a.day.entries.len(),
+                if n == 1 { "branch" } else { "branches" }
+            )
+        }
+        Archive => format!(
+            "ARCHIVE ({} {})",
+            a.archive.len(),
+            if a.archive.len() == 1 { "day" } else { "days" }
+        ),
+        _ => title.into(),
     };
     let bar = Style::new().bg(BAR).fg(PAPER);
     f.render_widget(
@@ -381,7 +624,12 @@ fn overlay(f: &mut Frame, a: &App) {
         Rect::new(x + 1, y + 1, w - 2, 1),
     );
     let mut footer = help.to_string();
+    let mut status = None;
     let mut area = Rect::new(x + 2, y + 3, w - 4, h - 6);
+    if listing || a.mode == Help {
+        area.y -= 1;
+        area.height += 1
+    }
     let prompt = match a.mode {
         Dir => "dir> ",
         Label => "label> ",
@@ -403,9 +651,33 @@ fn overlay(f: &mut Frame, a: &App) {
         }
         area.height = area.height.saturating_sub(1)
     }
+    if filtered && area.height > 1 {
+        if a.mode == Tree {
+            line(
+                f,
+                area.x,
+                area.y,
+                area.width,
+                format!("/ {}  (press / to edit filter)", a.filter).fg(MUTE),
+            );
+            area.y += 1;
+            area.height -= 1;
+        }
+        if area.height > 1 {
+            line(
+                f,
+                area.x,
+                area.y,
+                area.width,
+                "─".repeat(area.width as usize).fg(gray(58)),
+            );
+            area.y += 1;
+            area.height -= 1;
+        }
+    }
     let body = match a.mode {
         Tutorial(step) => {
-            if area.height >= 20 {
+            if area.height >= 20 && area.width >= 45 {
                 for (i, l) in logo().into_iter().enumerate() {
                     line(f, area.x, area.y + i as u16, area.width, l)
                 }
@@ -438,90 +710,63 @@ fn overlay(f: &mut Frame, a: &App) {
             strval(&a.target["text"])
         ),
         Label => strval(&a.target["text"]).into(),
-        Help => format!(
-            "eko v{}\n{}",
-            env!("CARGO_PKG_VERSION"),
-            include_str!("help.txt")
-                .split("In-TUI commands:\n")
-                .nth(1)
-                .unwrap()
-                .lines()
-                .filter(|l| a.dev || !l.contains("dev mode only"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        ),
-        _ => {
-            let mut rows = vec![];
-            let mut sel = 0;
-            let mut entry_numbers = vec![];
-            if a.mode == Archive {
-                for (i, (d, s)) in a.archive_rows().iter().enumerate() {
-                    if a.selected == i {
-                        sel = rows.len()
-                    }
-                    rows.push((format!("{d}   {s}"), BODY))
-                }
-            } else {
-                let active: HashSet<_> = a.day.active().into_iter().collect();
-                for (idx, (i, prefix)) in a.tree_rows().into_iter().enumerate() {
-                    let e = &a.day.entries[i];
-                    let label = a.day.label(i);
-                    let fork = idx > 0 && a.filter.is_empty() && prefix.ends_with("─ ");
-                    if fork {
-                        let caption = a.day.caption(i);
-                        let rule = "─".repeat(w as usize);
-                        let text = if caption.is_empty() {
-                            rule
-                        } else {
-                            format!("── {caption} {rule}")
-                        };
-                        rows.push((text, MUTE))
-                    }
-                    entry_numbers.resize(rows.len() + 1, idx + 1);
-                    if idx == a.selected {
-                        sel = rows.len()
-                    }
-                    let suffix = if label.is_empty() || fork {
-                        String::new()
-                    } else {
-                        format!(" [{label}]")
-                    };
-                    let mark = if e["id"] == a.day.leaf { "●" } else { " " };
-                    rows.push((
-                        format!(
-                            "{prefix}{mark} {}{suffix}  {}",
-                            &strval(&e["ts"])[11..16],
-                            strval(&e["text"]).replace('\n', " ")
-                        ),
-                        if active.contains(&i) { PAPER } else { MUTE },
-                    ))
-                }
+        Help => {
+            let lines = help_rows(a.dev, area.width);
+            let offset = a
+                .selected
+                .min(lines.len().saturating_sub(area.height as usize));
+            if lines.len() > area.height as usize {
+                footer = "↑/↓ scroll | Esc close".into()
             }
-            let size = area.height as usize;
-            let start = sel
+            f.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+            String::new()
+        }
+        _ => {
+            let mut size = area.height as usize;
+            let count = numbers.last().copied().unwrap_or(0);
+            let max_info = format!("Showing {count}-{count} of {count}");
+            let split =
+                size > 1 && rows.len() > size && help.width() + max_info.width() + 5 > w as usize;
+            if split {
+                size -= 1
+            }
+            let start = selected
                 .saturating_sub(size / 2)
                 .min(rows.len().saturating_sub(size));
-            if rows.len() > size {
-                let number = |j: usize| entry_numbers.get(j).copied().unwrap_or(j + 1);
-                footer = format!(
-                    "Showing {}-{} of {}  ·  {help}",
-                    number(start),
-                    number(start + size - 1),
-                    number(rows.len() - 1)
-                )
+            if rows.len() > size && size > 0 {
+                let info = format!(
+                    "Showing {}-{} of {}",
+                    numbers[start],
+                    numbers[start + size - 1],
+                    numbers.last().unwrap()
+                );
+                let space = (w as usize - 3).saturating_sub(help.width() + info.width());
+                if split {
+                    status = Some(info)
+                } else if space >= 2 {
+                    footer = format!("{help}{}{info}", " ".repeat(space))
+                } else {
+                    footer = format!("{info}  |  {help}")
+                }
             }
-            for (i, (s, c)) in rows.iter().enumerate().skip(start).take(size) {
-                f.render_widget(
-                    Paragraph::new(s.as_str()).style(if i == sel {
-                        inverse()
-                    } else {
-                        Style::new().fg(*c)
-                    }),
-                    Rect::new(area.x, area.y + (i - start) as u16, area.width, 1),
-                )
+            for (i, mut row) in rows.into_iter().enumerate().skip(start).take(size) {
+                let pos = Rect::new(area.x, area.y + (i - start) as u16, area.width, 1);
+                if i == selected {
+                    for span in &mut row.spans {
+                        span.style = inverse()
+                    }
+                    f.render_widget(Paragraph::new(row).style(inverse()), pos)
+                } else {
+                    f.render_widget(row, pos)
+                }
             }
-            if rows.is_empty() {
-                "No entries".into()
+            if numbers.is_empty() {
+                match a.mode {
+                    Archive => "No matching journals found.",
+                    _ if a.day.entries.is_empty() => "No entries in this journal yet.",
+                    _ => "No entries match your filter.",
+                }
+                .into()
             } else {
                 String::new()
             }
@@ -541,10 +786,17 @@ fn overlay(f: &mut Frame, a: &App) {
     if !a.notice.is_empty() {
         footer = a.notice.clone()
     }
+    let divider = y + h - 3 - u16::from(status.is_some());
+    if let Some(info) = status {
+        f.render_widget(
+            Paragraph::new(format!(" {info}")).style(bar),
+            Rect::new(x + 1, divider + 1, w - 2, 1),
+        )
+    }
     line(
         f,
         x,
-        y + h - 3,
+        divider,
         w,
         format!("├{}┤", "─".repeat(w as usize - 2)).fg(PAPER),
     );

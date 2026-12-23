@@ -31,8 +31,25 @@ pub enum Mode {
     Delete,
 }
 use Mode::*;
-pub const COMMANDS: [&str; 11] = [
-    "tree", "archive", "open", "prev", "next", "today", "dir", "help", "quit", "tutorial", "reload",
+pub type Command = (&'static str, &'static str);
+const COMMANDS: [Command; 11] = [
+    (
+        "tree",
+        "Navigate, branch, edit, or label entries in this day",
+    ),
+    ("archive", "Open archive of past journals"),
+    ("open", "Alias for /archive"),
+    ("prev", "Jump to the linked previous journal (or prior day)"),
+    ("next", "Jump to the next newer journal"),
+    ("today", "Return to today's journal"),
+    (
+        "dir",
+        "Change journal directory and move all daily journals",
+    ),
+    ("help", "Show commands and the current version"),
+    ("tutorial", "Replay the first-run tutorial (dev only)"),
+    ("reload", "Reload eko in-place with latest build (dev only)"),
+    ("quit", "Exit eko"),
 ];
 pub struct App {
     pub dir: PathBuf,
@@ -108,19 +125,22 @@ impl App {
     pub fn draft(&self) -> String {
         self.editor.lines().join("\n")
     }
-    pub fn options(&self) -> Vec<&'static str> {
-        let s = self.draft();
-        let Some(q) = s.strip_prefix('/') else {
-            return vec![];
-        };
-        if !self.edit.is_null() || self.mode != Write {
+    pub fn options(&self) -> Vec<Command> {
+        if self.mode != Write || !self.edit.is_null() || self.editor.lines().len() != 1 {
             return vec![];
         }
-        COMMANDS[..if self.dev { 11 } else { 9 }]
+        let Some(q) = self.editor.lines()[0].trim_start().strip_prefix('/') else {
+            return vec![];
+        };
+        let q = q.to_ascii_lowercase();
+        let mut matches: Vec<_> = COMMANDS
             .iter()
             .copied()
-            .filter(|x| x.starts_with(q))
-            .collect()
+            .filter(|(name, _)| self.dev || !matches!(*name, "tutorial" | "reload"))
+            .filter(|(name, _)| fuzzy(&q, name))
+            .collect();
+        matches.sort_by_key(|(name, _)| (name != &q, name.find(&q).unwrap_or(usize::MAX)));
+        matches
     }
     fn open(&mut self, d: &str) -> Result<()> {
         ensure!(self.edit.is_null(), "Save or cancel the edit first");
@@ -174,7 +194,12 @@ impl App {
                                     strval(&day.entries[i]["text"]).lines().next().unwrap_or("")
                                 })
                                 .unwrap_or("(empty)");
-                            format!("{} entries · {words}w · {preview}", p.len())
+                            let branch = if day.branches() > 1 {
+                                format!(" ⎇{}", day.branches())
+                            } else {
+                                String::new()
+                            };
+                            format!("{:>2}e | {words:>4}w{branch}  {preview}", p.len())
                         }
                         Err(_) => "(unreadable)".into(),
                     };
@@ -392,11 +417,14 @@ impl App {
                     self.input.input(k);
                 }
             }
-            Help => {
-                if enter {
-                    self.mode = Write
+            Help => match k.code {
+                Enter | Char('q') => self.mode = Write,
+                Up | PageUp => self.selected = self.selected.saturating_sub(1),
+                Down | PageDown => {
+                    self.selected = (self.selected + 1).min(if self.dev { 18 } else { 16 })
                 }
-            }
+                _ => {}
+            },
             Delete | Label => {
                 if enter {
                     let key = strval(&self.target["id"]);
@@ -516,6 +544,17 @@ impl App {
                     "archive"
                 })?
             }
+            Esc if !self.edit.is_null() => {
+                self.edit = V::Null;
+                self.editor = field("");
+                self.notice = "Edit cancelled".into();
+            }
+            PageUp | PageDown if !choices.is_empty() => {
+                self.choice = self
+                    .choice
+                    .saturating_add_signed(if k.code == PageUp { -6 } else { 6 })
+                    .min(choices.len() - 1);
+            }
             PageUp => self.scroll = self.scroll.saturating_add(8),
             PageDown => self.scroll = self.scroll.saturating_sub(8),
             Up | Down if !choices.is_empty() => {
@@ -523,7 +562,10 @@ impl App {
                     (self.choice + if k.code == Up { choices.len() - 1 } else { 1 }) % choices.len()
             }
             Tab | Enter if !choices.is_empty() && k.modifiers.is_empty() => {
-                self.editor = field(&format!("/{}", choices[self.choice.min(choices.len() - 1)]));
+                self.editor = field(&format!(
+                    "/{}",
+                    choices[self.choice.min(choices.len() - 1)].0
+                ));
                 self.choice = 0;
                 if k.code == Enter {
                     self.save()?
@@ -925,6 +967,86 @@ mod tests {
         })
     }
     #[test]
+    fn slash_menu() {
+        use ratatui::style::{Color, Modifier};
+        isolated("slash_menu", || {
+            let mut a = setup()?;
+            a.key(KeyEvent::new(Char('/'), M::NONE))?;
+            for (w, expected) in [
+                (
+                    140,
+                    "→ /tree       Navigate, branch, edit, or label entries in this day",
+                ),
+                (
+                    80,
+                    "→ /tree       Navigate, branch, edit, or label entries in this day",
+                ),
+                (52, "→ /tree       Navigate, branch, edit, or"),
+                (40, "→ /tree"),
+            ] {
+                let mut t = Terminal::new(TestBackend::new(w, 24))?;
+                t.draw(|f| view::draw(f, &mut a))?;
+                let b = t.backend().buffer();
+                let row = |y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>();
+                assert_eq!(row(16).trim_end(), format!("   {expected}"));
+                assert_eq!(row(22).trim_end(), "     (1/9)");
+                assert_eq!(b[(1, 11)].symbol(), "┌");
+                assert_eq!(b[(w - 2, 15)].symbol(), "┘");
+                assert_eq!(b[(1, 11)].fg, Color::Rgb(74, 74, 74));
+                assert_eq!(b[(6, 13)].symbol(), "/");
+                for x in 0..w {
+                    let c = &b[(x, 16)];
+                    if (3..3 + expected.chars().count() as u16).contains(&x) {
+                        assert_eq!(c.bg, Color::Rgb(244, 244, 244));
+                        assert_eq!(c.fg, Color::Rgb(17, 17, 17));
+                        assert!(!c.modifier.contains(Modifier::BOLD));
+                    } else {
+                        assert_eq!(c.bg, Color::Rgb(0, 0, 0))
+                    }
+                }
+                if w > 50 {
+                    assert_eq!(b[(17, 17)].fg, Color::Rgb(138, 138, 138));
+                }
+            }
+            a.key(KeyEvent::new(Up, M::NONE))?;
+            let mut t = Terminal::new(TestBackend::new(140, 24))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            let b = t.backend().buffer();
+            assert_eq!(b[(3, 21)].symbol(), "→");
+            assert_eq!(b[(6, 22)].symbol(), "9");
+            a.key(KeyEvent::new(Down, M::NONE))?;
+            a.key(KeyEvent::new(Char('a'), M::NONE))?;
+            a.key(KeyEvent::new(Char('c'), M::NONE))?;
+            assert_eq!(a.options()[0].0, "archive");
+            a.key(KeyEvent::new(Tab, M::NONE))?;
+            assert_eq!(a.draft(), "/archive");
+            Ok(())
+        })
+    }
+    #[test]
+    fn edit_cancel() {
+        isolated("edit_cancel", || {
+            let mut a = setup()?;
+            write(&mut a, "original")?;
+            a.command("tree")?;
+            a.key(KeyEvent::new(Char('e'), M::NONE))?;
+            a.editor = field("unsaved");
+            let mut t = Terminal::new(TestBackend::new(80, 24))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            let b = t.backend().buffer();
+            assert!(
+                (0..80)
+                    .map(|x| b[(x, 17)].symbol())
+                    .collect::<String>()
+                    .contains("Esc cancel")
+            );
+            a.key(KeyEvent::new(Esc, M::NONE))?;
+            assert!(a.draft().is_empty() && a.edit.is_null());
+            assert_eq!(a.day.entries[0]["text"], "original");
+            Ok(())
+        })
+    }
+    #[test]
     fn render() {
         isolated("render", || {
             let mut a = setup()?;
@@ -936,11 +1058,11 @@ mod tests {
             assert_eq!(b[(24, 4)].symbol(), "f");
             assert_eq!(b[(24, 5)].symbol(), " ");
             assert_eq!(b[(24, 7)].symbol(), "n");
-            assert_eq!(b[(0, 26)].symbol(), "┌");
-            assert_eq!(b[(139, 30)].symbol(), "┘");
+            assert_eq!(b[(1, 25)].symbol(), "┌");
+            assert_eq!(b[(138, 29)].symbol(), "┘");
             a.command("tree")?;
             t.draw(|f| view::draw(f, &mut a))?;
-            assert_eq!(t.backend().buffer()[(19, 1)].symbol(), "┌");
+            assert_eq!(t.backend().buffer()[(19, 12)].symbol(), "┌");
             for (w, h) in [(16, 9), (40, 16), (80, 24), (112, 34)] {
                 let mut t = Terminal::new(TestBackend::new(w, h))?;
                 for mode in [
