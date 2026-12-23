@@ -79,7 +79,7 @@ Run `eko` and choose a journal folder. Eko remembers your choice in `~/.config/e
 
 ### Build from source
 
-With Git and current stable Rust installed, run the following commands.
+Install Git and current stable Rust. Cargo fetches the pinned [eko_core](https://github.com/caliperdynamics/eko_core) revision automatically.
 
 ```sh
 git clone https://github.com/caliperdynamics/eko.git
@@ -99,7 +99,7 @@ Type a thought and press Enter to save it with a local timestamp. Use Ctrl+J or 
 | `/tree` or Ctrl+T | Switch branches, edit with `e`, label with `l`, or delete with `d` followed by Enter. |
 | `/open` or Ctrl+O | Browse past days. |
 | `/prev`, `/next`, `/today` | Move between days or return to today. |
-| `/trash` | Restore entries deleted in Rust Eko within the last 30 days. |
+| `/trash` | Restore or permanently delete entries from the last 30 days. |
 | `/recover` | Recover an interrupted edit or an older draft. |
 | `/change-directory` | Switch folders, move daily files, or merge journals. |
 | `/help` | Show commands and the current version. |

@@ -1,6 +1,6 @@
 # Eko for Rust and Ratatui
 
-This development branch uses the shared Rust library in a sibling checkout at `../eko_core`. Keep `eko`, `eko_core` and `eko_ios` together under one directory. Before releasing this branch, supply the shared checkout in CI or pin its published Git revision.
+Cargo fetches the shared [eko_core](https://github.com/caliperdynamics/eko_core) library at the Git revision pinned in `Cargo.toml`. To update the shared library, change the revision, run `cargo check` and commit both Cargo files.
 
 Build from the repository root with stable Rust and Cargo. The executable runs without Node.js or Cargo. The installer downloads a precompiled release. The npm scripts build the legacy TypeScript implementation for compatibility tests.
 

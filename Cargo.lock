@@ -201,6 +201,7 @@ dependencies = [
 [[package]]
 name = "eko_core"
 version = "0.1.0"
+source = "git+https://github.com/caliperdynamics/eko_core.git?rev=7b8e85036d46c51d4342ba2cf7f6168621e383ed#7b8e85036d46c51d4342ba2cf7f6168621e383ed"
 dependencies = [
  "anyhow",
  "chrono",
