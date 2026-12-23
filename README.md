@@ -1,4 +1,4 @@
-# eko
+# <img src="assets/eko-logo.png" width="40" height="40" align="middle" alt=""> EKO
 
 > **Eko is a journaling app that gets out of your way.**
 
