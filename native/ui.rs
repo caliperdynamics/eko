@@ -63,6 +63,7 @@ pub struct App {
     pub dev: bool,
     pub mode: Mode,
     carried: Option<String>,
+    command_mode: bool,
     recovery: Draft,
     shared: V,
     pending: Option<fs::File>,
@@ -104,6 +105,7 @@ impl App {
             dev,
             mode: Tutorial(0),
             carried: None,
+            command_mode: false,
             recovery: Draft::default(),
             shared: V::Null,
             pending: None,
@@ -142,19 +144,19 @@ impl App {
             "journal":self.dir,"source":self.day.date,"createdAt":self.day.header["createdAt"]
         })
     }
-    fn is_command(&self) -> bool {
-        self.edit.is_null() && self.editor.lines()[0].trim_start().starts_with('/')
-    }
     fn sharing(&self) -> bool {
         !self.dir.as_os_str().is_empty()
             && self.mode == Write
             && !self.past()
             && self.edit.is_null()
-            && !self.is_command()
+            && !self.command_mode
             && self.carried.is_none()
     }
     fn checkpoint(&mut self, channel: &Shared) -> Result<()> {
-        let mut state = if self.draft().is_empty() || self.is_command() {
+        if self.command_mode {
+            return Ok(());
+        }
+        let mut state = if self.draft().is_empty() {
             V::Null
         } else {
             self.snapshot()
@@ -191,7 +193,13 @@ impl App {
         Ok(())
     }
     fn pull(&mut self, channel: &Shared) -> Result<bool> {
-        let mut state = channel.read()?;
+        let Some(mut state) = channel.read()? else {
+            if !self.shared.is_null() {
+                self.pending = channel.publish(&self.shared)?;
+            }
+            self.notice = "Damaged draft set aside · see recovery folder".into();
+            return Ok(true);
+        };
         if self.shared == state {
             return Ok(false);
         }
@@ -257,7 +265,11 @@ impl App {
     // Unfinished edits remain private. Import older per-terminal prose
     // snapshots only when no shared writing is in progress.
     fn load_private(&mut self, preferred: Option<&str>, channel: &Shared) -> Result<()> {
-        let Some(state) = self.recovery.claim(preferred)? else {
+        let claimed = self.recovery.claim(preferred)?;
+        if std::mem::take(&mut self.recovery.quarantined) {
+            self.notice = "Damaged draft set aside · see recovery folder".into();
+        }
+        let Some(state) = claimed else {
             return Ok(());
         };
         self.validate_source(&state)?;
@@ -316,7 +328,7 @@ impl App {
         self.editor.lines().join("\n")
     }
     pub fn options(&self) -> Vec<Command> {
-        if self.mode != Write || !self.edit.is_null() || self.editor.lines().len() != 1 {
+        if self.mode != Write || !self.command_mode || self.editor.lines().len() != 1 {
             return vec![];
         }
         let Some(q) = self.editor.lines()[0].trim_start().strip_prefix('/') else {
@@ -519,7 +531,9 @@ impl App {
             if self.day.date != now {
                 self.open(&now)?
             }
-        } else if let Some(cmd) = s.trim_start().strip_prefix('/') {
+        } else if self.command_mode {
+            let cmd = s.strip_prefix('/').context("Invalid command")?;
+            self.command_mode = false;
             self.editor = field("");
             self.command(cmd)?;
             self.scroll = 0;
@@ -762,6 +776,7 @@ impl App {
         match k.code {
             Char('c') if ctrl => {
                 self.carried = None;
+                self.command_mode = false;
                 self.edit = V::Null;
                 self.editor = field("");
                 self.notice = "Use /quit to exit eko".into();
@@ -770,6 +785,10 @@ impl App {
             Char('r') if ctrl && self.dev => self.reload = true,
             Char('t' | 'o') if ctrl => {
                 ensure!(self.edit.is_null(), "Save or cancel the edit first");
+                if self.command_mode {
+                    self.command_mode = false;
+                    self.editor = field(&self.carried.take().unwrap_or_default());
+                }
                 self.command(if k.code == Char('t') {
                     "tree"
                 } else {
@@ -803,20 +822,25 @@ impl App {
                     self.save()?
                 }
             }
-            Esc if !choices.is_empty() => {
+            Esc if self.command_mode => {
+                self.command_mode = false;
                 self.editor = field(&self.carried.take().unwrap_or_default())
             }
+            // Command intent comes from the keystroke, never the contents
+            // of a restored, pasted, or already populated editor.
             Char('/')
-                if self.past() && !self.draft().is_empty() && !self.draft().starts_with('/') =>
+                if self.edit.is_null()
+                    && !self.command_mode
+                    && (self.past() || self.draft().is_empty()) =>
             {
-                self.carried = Some(self.draft());
+                if self.past() && !self.draft().is_empty() {
+                    self.carried = Some(self.draft());
+                }
+                self.command_mode = true;
+                self.choice = 0;
                 self.editor = field("/");
             }
-            _ if self.past()
-                && self.edit.is_null()
-                && !self.draft().starts_with('/')
-                && k.code != Char('/') =>
-            {
+            _ if self.past() && self.edit.is_null() && !self.command_mode => {
                 self.notice = "Read only · /today to write".into()
             }
             Enter if k.modifiers.is_empty() => self.save()?,
@@ -841,6 +865,12 @@ impl App {
             _ => {
                 self.choice = 0;
                 self.editor.input(k);
+                if self.command_mode && !self.editor.lines()[0].starts_with('/') {
+                    self.command_mode = false;
+                    if let Some(draft) = self.carried.take() {
+                        self.editor = field(&draft);
+                    }
+                }
             }
         }
         Ok(())
@@ -1135,7 +1165,8 @@ pub fn run(dev: bool) -> Result<()> {
         app.carried = state["carried"].as_str().map(str::to_owned);
         app.current = strval(&state["current"]).into();
         app.edit = state["edit"].clone();
-        if !app.edit.is_null() || app.past() || strval(&state["draft"]).starts_with('/') {
+        app.command_mode = state["commandMode"] == true;
+        if !app.edit.is_null() || app.past() || app.command_mode {
             app.editor = field(strval(&state["draft"]));
         } else {
             app.sync_draft()?;
@@ -1151,7 +1182,7 @@ pub fn run(dev: bool) -> Result<()> {
         fs::write(
             p,
             serde_json::to_vec(
-                &json!({"draftId":app.recovery.id(),"date":app.day.date,"current":app.current,"carried":app.carried,"draft":app.draft(),"edit":app.edit}),
+                &json!({"commandMode":app.command_mode,"draftId":app.recovery.id(),"date":app.day.date,"current":app.current,"carried":app.carried,"draft":app.draft(),"edit":app.edit}),
             )?,
         )?;
         std::process::exit(75)
@@ -1392,7 +1423,7 @@ mod tests {
             a.process(Event::Key(KeyEvent::new(Char('c'), M::CONTROL)))?;
             b.sync_draft()?;
             assert_eq!(b.draft(), "");
-            assert!(Shared::acquire()?.read()?.is_null());
+            assert!(Shared::acquire()?.read()? == Some(V::Null));
             Ok(())
         })
     }
@@ -1413,7 +1444,7 @@ mod tests {
             let mut c = App::new(false)?;
             c.recover(None)?;
             assert_eq!(c.draft(), "");
-            assert!(Shared::acquire()?.read()?.is_null());
+            assert!(Shared::acquire()?.read()? == Some(V::Null));
             b.process(press(Enter))?;
             assert_eq!(Day::load(&b.dir, &today())?.entries.len(), 1);
             Ok(())
@@ -1441,6 +1472,71 @@ mod tests {
             assert_eq!(a.draft(), "shared!");
             a.process(press(Esc))?;
             assert_eq!(a.draft(), "new");
+            Ok(())
+        })
+    }
+    #[test]
+    fn literal_slash_draft() {
+        isolated("literal_slash_draft", || {
+            let mut a = setup()?;
+            let mut b = App::new(false)?;
+            a.process(Event::Paste("quit".into()))?;
+            a.process(press(crossterm::event::KeyCode::Home))?;
+            a.process(press(Char('/')))?;
+            assert!(a.options().is_empty());
+            b.sync_draft()?;
+            assert_eq!(b.draft(), "/quit");
+            drop(a);
+            drop(b);
+            let mut c = App::new(false)?;
+            c.recover(None)?;
+            assert_eq!(c.draft(), "/quit");
+            c.process(press(Enter))?;
+            assert!(!c.quit);
+            assert_eq!(c.day.entries[0]["text"], "/quit");
+            c.process(Event::Paste("/tree".into()))?;
+            c.process(press(Enter))?;
+            assert_eq!(c.day.entries[1]["text"], "/tree");
+            Ok(())
+        })
+    }
+    #[test]
+    fn quarantine_damaged_drafts() {
+        isolated("quarantine_damaged_drafts", || {
+            let mut a = setup()?;
+            a.process(Event::Paste("still here".into()))?;
+            let dir = config_path()?.with_file_name("config.json.recovery");
+            let path = dir.join("writing.json");
+            let mut invalid = a.shared.clone();
+            invalid["id"] = json!("bad");
+            fs::write(&path, invalid.to_string())?;
+            a.sync_draft()?;
+            assert!(a.notice.contains("Damaged"));
+            assert_eq!(a.draft(), "still here");
+            drop(a);
+            let mut b = App::new(false)?;
+            b.recover(None)?;
+            assert_eq!(b.draft(), "still here");
+            b.process(press(Enter))?;
+            drop(b);
+            fs::write(&path, b"{")?;
+            fs::write(dir.join(format!("{}.draft", uuid::Uuid::now_v7())), [0xff])?;
+            let mut c = App::new(false)?;
+            c.recover(None)?;
+            assert!(c.notice.contains("Damaged"));
+            let copies = fs::read_dir(&dir)?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "corrupt"))
+                .map(fs::read)
+                .collect::<std::io::Result<Vec<_>>>()?;
+            assert_eq!(copies.len(), 3);
+            assert!(copies.contains(&vec![0xff]));
+            assert!(copies.contains(&vec![b'{']));
+            assert!(copies.contains(&invalid.to_string().into_bytes()));
+            c.process(Event::Paste("new entry".into()))?;
+            c.process(press(Enter))?;
+            assert_eq!(c.day.entries[1]["text"], "new entry");
             Ok(())
         })
     }

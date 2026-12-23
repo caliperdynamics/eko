@@ -29,7 +29,8 @@ class Terminal:
             os.execv(binary, [binary, *args])
         # A second PTY must not keep the first terminal's master open.
         os.set_inheritable(self.fd, False)
-        self.read(0.7)
+        if not self.read(0.7):
+            self.read(2.0)  # Allow a cold launch after rebuilding.
 
     def read(self, seconds):
         end = time.monotonic() + seconds
@@ -67,8 +68,13 @@ class Terminal:
 
     def quit(self):
         self.send('/quit\r', 1)
-        pid, status = os.waitpid(self.pid, os.WNOHANG)
-        if not pid:
+        # EOF can arrive just before the child becomes waitable.
+        for _ in range(100):
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                break
+            time.sleep(0.01)
+        else:
             os.kill(self.pid, 15)
             raise AssertionError(self.last[-500:])
         assert status == 0, self.last[-500:]
@@ -215,6 +221,25 @@ def test(root):
     again.quit()
     assert path.read_bytes()==before
     print("Passed shared draft typing, clearing, PTY hangup, and overlapping launches")
+    a=Terminal()
+    a.send("quit")
+    a.send("\x1b[H")
+    a.send("/")
+    a.hangup()
+    b=Terminal()
+    assert "/quit" in b.last
+    b.send("\r")
+    assert entries()[-1]["text"]=="/quit"
+    b.quit()
+    recovery=root/"config.json.recovery"
+    (recovery/"writing.json").write_bytes(b'{"broken":')
+    c=Terminal()
+    assert "Damaged draft" in c.last
+    c.send("after damage\r")
+    assert entries()[-1]["text"]=="after damage"
+    assert any(p.read_bytes()==b'{"broken":' for p in recovery.glob("*.corrupt"))
+    c.quit()
+    print("Passed literal slash after hangup and damaged snapshot quarantine")
     dest=root/"new"
     dest.mkdir()
     (dest/path.name).write_text("collision")

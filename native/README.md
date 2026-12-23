@@ -26,7 +26,9 @@ Enter saves a thought. Shift+Enter inserts a newline in terminals that send a di
 
 Rust Eko sessions using the same config share one writing prompt. Type in any terminal and the others follow the text and cursor. Simultaneous keystrokes take effect in order at the shared cursor. Closing a terminal leaves the draft available, even if every terminal closes. Enter logs the draft once and clears all connected prompts. Ctrl+C discards the shared draft everywhere.
 
-Slash commands and revisions stay local. Esc cancels a revision. When you return to today's prompt, it catches up with the shared draft. If another writer changed an entry during an interrupted revision, Eko recovers the text as a new draft.
+To start a command on today's writing screen, type `/` at an empty prompt. Inserting `/` into an existing draft or pasting text such as `/quit` keeps it as journal text, even after a restart. Slash commands and revisions stay local. Esc cancels a revision. When you return to today's prompt, it catches up with the shared draft. If another writer changed an entry during an interrupted revision, Eko recovers the text as a new draft.
+
+If Eko detects a malformed draft or revision snapshot, it preserves the original bytes in a uniquely named `.corrupt` file in the recovery folder. These files stay there until you remove them. The session that detects a damaged shared draft republishes its in-memory copy if available. Otherwise you can start writing again with an empty prompt. Eko leaves unreadable files and drafts from another journal in place.
 
 Restart older builds to enable sharing. When the shared prompt is empty, Eko can recover an unfinished revision or import a draft left by an older build. If the old terminal is still closing, Eko retries for up to ten seconds. Typing or pasting stops the retry. Use `/recover` at an empty prompt to check again.
 

@@ -55,6 +55,25 @@ fn remove(path: &Path) -> Result<()> {
     }
 }
 
+// Only quarantine invalid contents. Read errors and journal mismatches
+// must leave the original file in place for a later retry.
+fn read_snapshot(path: &Path, bytes: &[u8], shared: bool) -> Result<Option<V>> {
+    if let Ok(state) = serde_json::from_slice::<V>(bytes)
+        && state["text"].is_string()
+        && state["journal"].is_string()
+        && date(strval(&state["date"])).is_ok()
+        && date(strval(&state["source"])).is_ok()
+        && (state["edit"].is_null() || (!shared && state["edit"]["id"].is_string()))
+        && (!shared || Uuid::parse_str(strval(&state["id"])).is_ok())
+    {
+        return Ok(Some(state));
+    }
+    let backup = path.with_extension(format!("{}.corrupt", Uuid::now_v7()));
+    fs::rename(path, backup).context("Cannot set aside damaged draft")?;
+    sync_dir(path.parent().unwrap())?;
+    Ok(None)
+}
+
 // Lock the replacement before publishing it. Another terminal can only claim
 // a snapshot once its owner exits, even across atomic file replacement.
 #[derive(Default)]
@@ -63,6 +82,7 @@ pub struct Draft {
     last: V,
     pending_sync: bool,
     pub blocked: Option<String>,
+    pub quarantined: bool,
 }
 impl Draft {
     pub fn id(&self) -> Option<&str> {
@@ -106,9 +126,12 @@ impl Draft {
                     continue;
                 }
             }
-            let v: V = serde_json::from_reader(&file)?;
-            ensure!(v["text"].is_string(), "Invalid draft");
-            date(strval(&v["date"]))?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut &file, &mut bytes)?;
+            let Some(v) = read_snapshot(&p, &bytes, false)? else {
+                self.quarantined = true;
+                continue;
+            };
             self.blocked = None;
             self.owned = Some((p, file));
             self.last = v.clone();
@@ -173,19 +196,14 @@ impl Shared {
             path: dir.join("writing.json"),
         })
     }
-    pub fn read(&self) -> Result<V> {
-        let bytes = match fs::read(&self.path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(V::Null),
-            other => other?,
-        };
-        let state: V = serde_json::from_slice(&bytes)?;
-        ensure!(
-            state["text"].is_string() && state["edit"].is_null(),
-            "Invalid shared draft"
-        );
-        date(strval(&state["date"]))?;
-        Uuid::parse_str(strval(&state["id"]))?;
-        Ok(state)
+    // A missing file means the draft was cleared. None means damage,
+    // in which case a live terminal can republish its in-memory copy.
+    pub fn read(&self) -> Result<Option<V>> {
+        match fs::read(&self.path) {
+            Ok(bytes) => read_snapshot(&self.path, &bytes, true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(V::Null)),
+            Err(e) => Err(e.into()),
+        }
     }
     pub fn publish(&self, state: &V) -> Result<Option<File>> {
         if state.is_null() {
