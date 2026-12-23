@@ -1,0 +1,964 @@
+use crate::{config::*, store::*, view};
+use anyhow::{Context, Result, ensure};
+use crossterm::{
+    event::{
+        self, Event,
+        KeyCode::{Char, Down, Enter, Esc, PageDown, PageUp, Tab, Up},
+        KeyEvent, KeyEventKind, KeyModifiers as M, MouseEventKind,
+    },
+    execute, terminal,
+};
+use ratatui::{Terminal, backend::CrosstermBackend};
+use serde_json::{Value as V, json};
+use std::{
+    fs,
+    io::{self, IsTerminal},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use tui_textarea::TextArea;
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Mode {
+    Write,
+    Tutorial(u8),
+    Dir,
+    Help,
+    Archive,
+    Tree,
+    Filter,
+    Label,
+    Delete,
+}
+use Mode::*;
+pub const COMMANDS: [&str; 11] = [
+    "tree", "archive", "open", "prev", "next", "today", "dir", "help", "quit", "tutorial", "reload",
+];
+pub struct App {
+    pub dir: PathBuf,
+    pub day: Day,
+    pub current: String,
+    pub dev: bool,
+    pub mode: Mode,
+    carried: Option<String>,
+    pub editor: TextArea<'static>,
+    pub input: TextArea<'static>,
+    pub edit: V,
+    pub target: V,
+    pub selected: usize,
+    pub choice: usize,
+    pub scroll: usize,
+    pub archive: Vec<(String, String)>,
+    pub filter: String,
+    pub notice: String,
+    pub practice: String,
+    pub quit: bool,
+    pub reload: bool,
+    history: Vec<String>,
+    history_pos: usize,
+    pub cache: view::Cache,
+}
+fn field(s: &str) -> TextArea<'static> {
+    let mut x = TextArea::default();
+    x.insert_str(s);
+    x
+}
+fn fuzzy(q: &str, s: &str) -> bool {
+    let s = s.to_lowercase();
+    let mut chars = s.chars();
+    q.to_lowercase().chars().all(|c| chars.any(|x| x == c))
+}
+impl App {
+    fn new(dev: bool) -> Result<Self> {
+        let mut a = App {
+            dir: PathBuf::new(),
+            day: Day::default(),
+            current: today(),
+            dev,
+            mode: Tutorial(0),
+            carried: None,
+            editor: field(""),
+            input: field(""),
+            edit: V::Null,
+            target: V::Null,
+            selected: 0,
+            choice: 0,
+            scroll: 0,
+            archive: vec![],
+            filter: String::new(),
+            notice: String::new(),
+            practice: String::new(),
+            quit: false,
+            reload: false,
+            history: vec![],
+            history_pos: 0,
+            cache: Default::default(),
+        };
+        if let Some(dir) = configured()? {
+            fs::create_dir_all(&dir)?;
+            a.dir = dir;
+            a.mode = Write;
+            a.open(&today())?
+        }
+        Ok(a)
+    }
+    pub fn past(&self) -> bool {
+        self.day.date != self.current
+    }
+    pub fn draft(&self) -> String {
+        self.editor.lines().join("\n")
+    }
+    pub fn options(&self) -> Vec<&'static str> {
+        let s = self.draft();
+        let Some(q) = s.strip_prefix('/') else {
+            return vec![];
+        };
+        if !self.edit.is_null() || self.mode != Write {
+            return vec![];
+        }
+        COMMANDS[..if self.dev { 11 } else { 9 }]
+            .iter()
+            .copied()
+            .filter(|x| x.starts_with(q))
+            .collect()
+    }
+    fn open(&mut self, d: &str) -> Result<()> {
+        ensure!(self.edit.is_null(), "Save or cancel the edit first");
+        self.day = if d == today() {
+            update(&self.dir, d, Op::Open, None)?
+        } else {
+            Day::load(&self.dir, d)?
+        };
+        if d == today()
+            && let Some(draft) = self.carried.take()
+        {
+            self.editor = field(&draft);
+        }
+        self.current = today();
+        self.mode = Write;
+        self.scroll = 0;
+        self.cache.clear();
+        Ok(())
+    }
+    fn command(&mut self, cmd: &str) -> Result<()> {
+        let (name, arg) = cmd.split_once(' ').unwrap_or((cmd, ""));
+        self.input = field("");
+        self.selected = 0;
+        self.filter.clear();
+        match name {
+            "q" | "quit" | "exit" => self.quit = true,
+            "tree" => {
+                self.tick(true)?;
+                self.mode = Tree;
+                self.selected = self
+                    .tree_rows()
+                    .iter()
+                    .position(|(i, _)| self.day.entries[*i]["id"] == self.day.leaf)
+                    .unwrap_or(0)
+            }
+            "archive" | "open" => {
+                self.archive.clear();
+                for d in days(&self.dir)?.into_iter().rev() {
+                    let info = match Day::load(&self.dir, &d) {
+                        Ok(day) => {
+                            let p = day.active();
+                            let words: usize = p
+                                .iter()
+                                .map(|&i| {
+                                    strval(&day.entries[i]["text"]).split_whitespace().count()
+                                })
+                                .sum();
+                            let preview = p
+                                .last()
+                                .map(|&i| {
+                                    strval(&day.entries[i]["text"]).lines().next().unwrap_or("")
+                                })
+                                .unwrap_or("(empty)");
+                            format!("{} entries · {words}w · {preview}", p.len())
+                        }
+                        Err(_) => "(unreadable)".into(),
+                    };
+                    self.archive.push((d, info))
+                }
+                self.mode = Archive;
+            }
+            "prev" | "back" | "next" => {
+                let files = days(&self.dir)?;
+                let link = strval(&self.day.header["continuedFrom"]["date"]);
+                let dest = if name == "next" {
+                    files.iter().find(|s| *s > &self.day.date)
+                } else {
+                    files
+                        .iter()
+                        .find(|s| s.as_str() == link && *s < &self.day.date)
+                        .or_else(|| files.iter().rev().find(|s| *s < &self.day.date))
+                };
+                self.open(dest.context("No further journal")?)?
+            }
+            "today" => self.open(&today())?,
+            "dir" if !arg.is_empty() => self.move_dir(arg)?,
+            "dir" => {
+                self.mode = Dir;
+                self.input = field(if self.dir.as_os_str().is_empty() {
+                    "~/Journal/eko"
+                } else {
+                    self.dir.to_str().unwrap_or("")
+                })
+            }
+            "help" => self.mode = Help,
+            "tutorial" if self.dev => self.mode = Tutorial(0),
+            "reload" if self.dev => self.reload = true,
+            _ => self.notice = "Unknown command · /help".into(),
+        }
+        Ok(())
+    }
+    fn move_dir(&mut self, s: &str) -> Result<()> {
+        let dst = expand(s)?;
+        let from = (!self.dir.as_os_str().is_empty()).then_some(self.dir.as_path());
+        let count = migrate(from, &dst)?;
+        self.dir = dst;
+        self.mode = Write;
+        if self.day.date.is_empty() {
+            self.open(&today())?
+        }
+        self.notice = format!("Journal folder set · {count} files moved");
+        Ok(())
+    }
+    pub fn archive_rows(&self) -> Vec<&(String, String)> {
+        let q = self.input.lines().join("");
+        self.archive
+            .iter()
+            .filter(|(d, s)| fuzzy(&q, &format!("{d} {s}")))
+            .collect()
+    }
+    pub fn tree_rows(&self) -> Vec<(usize, String)> {
+        // Stack frames carry the next sibling index to avoid recursive traversal.
+        let mut out = vec![];
+        let mut stack = vec![("", 0, String::new())];
+        while let Some((id, j, pad)) = stack.pop() {
+            let Some(nodes) = self.day.children.get(id) else {
+                continue;
+            };
+            let i = nodes[j];
+            let last = j + 1 == nodes.len();
+            if !last {
+                stack.push((id, j + 1, pad.clone()))
+            }
+            let (prefix, child_pad) = if nodes.len() == 1 {
+                (pad.clone(), pad)
+            } else if last {
+                (format!("{pad}└─ "), format!("{pad}   "))
+            } else {
+                (format!("{pad}├─ "), format!("{pad}│  "))
+            };
+            let e = &self.day.entries[i];
+            stack.push((strval(&e["id"]), 0, child_pad));
+            if self.filter.is_empty()
+                || fuzzy(
+                    &self.filter,
+                    &format!(
+                        "{} {} {}",
+                        self.day.label(i),
+                        strval(&e["ts"]),
+                        strval(&e["text"])
+                    ),
+                )
+            {
+                out.push((i, prefix))
+            }
+        }
+        out
+    }
+    fn save(&mut self) -> Result<()> {
+        let draft = self.draft();
+        let s = draft.trim_end();
+        if s.is_empty() {
+            return Ok(());
+        }
+        let now = today();
+        if !self.edit.is_null() {
+            self.day = update(
+                &self.dir,
+                &self.day.date,
+                Op::Edit(strval(&self.edit["id"]), &self.edit, s),
+                None,
+            )?;
+            self.edit = V::Null;
+            self.editor = field("");
+            if self.day.date != now {
+                self.open(&now)?
+            }
+        } else if let Some(cmd) = s.trim_start().strip_prefix('/') {
+            self.editor = field("");
+            self.command(cmd)?;
+            self.scroll = 0;
+            self.choice = 0;
+            return Ok(());
+        } else {
+            ensure!(!self.past(), "Read only · /today to write");
+            let cont = (now != self.current).then(|| {
+                json!({
+                    "date": self.day.date,
+                    "entryId": self.day.leaf,
+                    "file": format!("{}.jsonl", self.day.date)
+                })
+            });
+            self.day = update(&self.dir, &now, Op::Append(s), cont)?;
+            self.current = now;
+            self.history.push(s.into());
+            self.history_pos = self.history.len();
+        }
+        self.editor = field("");
+        self.scroll = 0;
+        self.choice = 0;
+        Ok(())
+    }
+    fn tick(&mut self, check_file: bool) -> Result<bool> {
+        if self.day.date.is_empty() {
+            return Ok(false);
+        }
+        let now = today();
+        if now != self.current {
+            if self.past() {
+                self.current = now;
+                return Ok(true);
+            }
+            if self.draft().is_empty() && self.edit.is_null() {
+                self.open(&now)?;
+                return Ok(true);
+            }
+        }
+        if !check_file {
+            return Ok(false);
+        }
+        let raw = fs::read(self.dir.join(format!("{}.jsonl", self.day.date)))?;
+        if raw != self.day.raw {
+            let selected = self
+                .tree_rows()
+                .get(self.selected)
+                .map(|(i, _)| self.day.entries[*i]["id"].clone());
+            self.day = Day::parse(&self.day.date, raw);
+            self.cache.clear();
+            self.selected = self
+                .tree_rows()
+                .iter()
+                .position(|(i, _)| Some(&self.day.entries[*i]["id"]) == selected.as_ref())
+                .unwrap_or(0);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn overlay(&mut self, k: KeyEvent) -> Result<()> {
+        let ctrl = k.modifiers.contains(M::CONTROL);
+        let cancel = k.code == Esc || ctrl && k.code == Char('c');
+        let enter = k.code == Enter;
+        let input = self.input.lines().join("");
+        if let Tutorial(step) = self.mode {
+            if cancel || step == 3 && enter {
+                if self.dir.as_os_str().is_empty() {
+                    self.command("dir")?
+                } else {
+                    self.mode = Write
+                }
+            } else if enter {
+                if step == 2 {
+                    ensure!(!input.trim().is_empty(), "Type a line, then press Enter");
+                    self.practice = format!("{}  {input}", &stamp()[11..16]);
+                    self.input = field("")
+                }
+                self.mode = Tutorial(step + 1)
+            } else if step == 2 {
+                self.input.input(k);
+            }
+            return Ok(());
+        }
+        if cancel {
+            match self.mode {
+                Dir if self.dir.as_os_str().is_empty() => {}
+                Filter => {
+                    self.mode = Tree;
+                    self.filter.clear()
+                }
+                Label | Delete => self.mode = Tree,
+                _ => self.mode = Write,
+            }
+            return Ok(());
+        }
+        match self.mode {
+            Dir => {
+                if enter {
+                    self.move_dir(&input)?
+                } else {
+                    self.input.input(k);
+                }
+            }
+            Help => {
+                if enter {
+                    self.mode = Write
+                }
+            }
+            Delete | Label => {
+                if enter {
+                    let key = strval(&self.target["id"]);
+                    let op = if self.mode == Delete {
+                        Op::Delete(key, &self.target)
+                    } else {
+                        Op::Label(key, &input)
+                    };
+                    self.day = update(&self.dir, &self.day.date, op, None)?;
+                    self.mode = Tree;
+                    self.selected = self.selected.min(self.tree_rows().len().saturating_sub(1));
+                } else if self.mode == Label {
+                    self.input.input(k);
+                }
+            }
+            Archive | Tree | Filter => {
+                let len = if self.mode == Archive {
+                    self.archive_rows().len()
+                } else {
+                    self.tree_rows().len()
+                };
+                let delta = match k.code {
+                    Up => -1,
+                    Down => 1,
+                    PageUp => -8,
+                    PageDown => 8,
+                    Char('n') if ctrl => 1,
+                    Char('p') if ctrl => -1,
+                    Char('j') if self.mode == Tree => 1,
+                    Char('k') if self.mode == Tree => -1,
+                    _ => 0,
+                };
+                if delta != 0 {
+                    self.selected = self
+                        .selected
+                        .saturating_add_signed(delta)
+                        .min(len.saturating_sub(1))
+                } else if self.mode == Archive {
+                    if enter {
+                        if let Some((d, _)) = self.archive_rows().get(self.selected) {
+                            let date = d.clone();
+                            self.open(&date)?
+                        }
+                    } else {
+                        self.input.input(k);
+                        self.selected = 0
+                    }
+                } else if self.mode == Filter {
+                    if enter {
+                        self.mode = Tree
+                    } else {
+                        self.input.input(k);
+                        self.filter = self.input.lines().join("");
+                        self.selected = 0
+                    }
+                } else if k.code == Char('/') {
+                    self.mode = Filter;
+                    self.input = field(&self.filter)
+                } else if let Some((i, _)) = self.tree_rows().get(self.selected) {
+                    let e = &self.day.entries[*i];
+                    let key = strval(&e["id"]);
+                    if enter {
+                        if self.past() {
+                            self.day.leaf = e["id"].clone()
+                        } else {
+                            self.day = update(&self.dir, &self.day.date, Op::Cursor(key), None)?
+                        }
+                        self.mode = Write;
+                        self.scroll = 0;
+                    } else if matches!(k.code, Char('l' | 'e' | 'd')) {
+                        ensure!(
+                            !self.past() && self.day.date == today(),
+                            "Read only · /today to write"
+                        );
+                        self.target = e.clone();
+                        match k.code {
+                            Char('e') => {
+                                ensure!(self.draft().is_empty(), "Save or clear your draft first");
+                                self.edit = e.clone();
+                                self.editor = field(strval(&e["text"]));
+                                self.mode = Write
+                            }
+                            Char('d') => self.mode = Delete,
+                            _ => {
+                                self.input = field(self.day.label(*i));
+                                self.mode = Label
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn key(&mut self, k: KeyEvent) -> Result<()> {
+        self.notice.clear();
+        if self.mode != Write {
+            return self.overlay(k);
+        }
+        let ctrl = k.modifiers.contains(M::CONTROL);
+        let choices = self.options();
+        match k.code {
+            Char('c') if ctrl => {
+                self.carried = None;
+                self.edit = V::Null;
+                self.editor = field("");
+                self.notice = "Use /quit to exit eko".into();
+                self.history_pos = self.history.len()
+            }
+            Char('r') if ctrl && self.dev => self.reload = true,
+            Char('t' | 'o') if ctrl => {
+                ensure!(self.edit.is_null(), "Save or cancel the edit first");
+                self.command(if k.code == Char('t') {
+                    "tree"
+                } else {
+                    "archive"
+                })?
+            }
+            PageUp => self.scroll = self.scroll.saturating_add(8),
+            PageDown => self.scroll = self.scroll.saturating_sub(8),
+            Up | Down if !choices.is_empty() => {
+                self.choice =
+                    (self.choice + if k.code == Up { choices.len() - 1 } else { 1 }) % choices.len()
+            }
+            Tab | Enter if !choices.is_empty() && k.modifiers.is_empty() => {
+                self.editor = field(&format!("/{}", choices[self.choice.min(choices.len() - 1)]));
+                self.choice = 0;
+                if k.code == Enter {
+                    self.save()?
+                }
+            }
+            Esc if !choices.is_empty() => {
+                self.editor = field(&self.carried.take().unwrap_or_default())
+            }
+            Char('/')
+                if self.past() && !self.draft().is_empty() && !self.draft().starts_with('/') =>
+            {
+                self.carried = Some(self.draft());
+                self.editor = field("/");
+            }
+            _ if self.past()
+                && self.edit.is_null()
+                && !self.draft().starts_with('/')
+                && k.code != Char('/') =>
+            {
+                self.notice = "Read only · /today to write".into()
+            }
+            Enter if k.modifiers.is_empty() => self.save()?,
+            Enter | Char('j') if k.code == Enter || ctrl => {
+                self.editor.insert_newline();
+            }
+            Up | Down
+                if self.edit.is_null()
+                    && (self.draft().is_empty()
+                        || self.history.get(self.history_pos) == Some(&self.draft())) =>
+            {
+                self.history_pos = self
+                    .history_pos
+                    .saturating_add_signed(if k.code == Up { -1 } else { 1 })
+                    .min(self.history.len());
+                self.editor = field(
+                    self.history
+                        .get(self.history_pos)
+                        .map_or("", String::as_str),
+                )
+            }
+            _ => {
+                self.choice = 0;
+                self.editor.input(k);
+            }
+        }
+        Ok(())
+    }
+    fn event(&mut self, e: Event) -> Result<()> {
+        match e {
+            Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
+            Event::Paste(s) => {
+                if self.mode == Write {
+                    if !self.past() || !self.edit.is_null() {
+                        self.editor
+                            .insert_str(s.replace("\r\n", "\n").replace('\r', "\n"));
+                    }
+                } else {
+                    self.input.insert_str(s.replace(['\n', '\r'], " "));
+                }
+            }
+            Event::Mouse(m) if self.mode == Write => match m.kind {
+                MouseEventKind::ScrollUp => self.scroll += 3,
+                MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
+                _ => {}
+            },
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+struct Restore;
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = execute!(
+            io::stdout(),
+            event::PopKeyboardEnhancementFlags,
+            event::DisableBracketedPaste,
+            event::DisableMouseCapture,
+            terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = terminal::disable_raw_mode();
+    }
+}
+// Watch the folder so an editor replacing the day by rename stays visible.
+// Periodic reads also cover dropped notifications and unsupported volumes.
+#[derive(Default)]
+struct Watch {
+    dir: PathBuf,
+    watcher: Option<notify::RecommendedWatcher>,
+    changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Watch {
+    fn poll(&mut self, dir: &std::path::Path) -> bool {
+        use notify::Watcher;
+        use std::sync::atomic::Ordering;
+        if self.dir != dir {
+            self.dir = dir.to_owned();
+            let flag = self.changed.clone();
+            self.watcher =
+                notify::recommended_watcher(move |_| flag.store(true, Ordering::Relaxed))
+                    .and_then(|mut w| {
+                        w.watch(dir, notify::RecursiveMode::NonRecursive)?;
+                        Ok(w)
+                    })
+                    .ok();
+            return true;
+        }
+        self.changed.swap(false, Ordering::Relaxed)
+    }
+}
+fn interactive(app: &mut App) -> Result<()> {
+    terminal::enable_raw_mode()?;
+    let _guard = Restore;
+    execute!(
+        io::stdout(),
+        terminal::EnterAlternateScreen,
+        event::EnableBracketedPaste,
+        event::EnableMouseCapture,
+        event::PushKeyboardEnhancementFlags(
+            event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        )
+    )?;
+    let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    let mut watch = Watch::default();
+    let mut fallback = Instant::now();
+    let mut clock = Instant::now();
+    let mut minute = stamp();
+    let mut dirty = true;
+    let mut notice = Instant::now();
+    while !app.quit && !app.reload {
+        if dirty {
+            term.draw(|f| view::draw(f, app))?;
+            dirty = false
+        }
+        if event::poll(Duration::from_millis(100))? {
+            if let Err(e) = app.event(event::read()?) {
+                app.notice = e.to_string()
+            }
+            dirty = true;
+            notice = Instant::now()
+        }
+        if clock.elapsed() >= Duration::from_millis(250) {
+            clock = Instant::now();
+            if notice.elapsed() > Duration::from_secs(4) && !app.notice.is_empty() {
+                app.notice.clear();
+                dirty = true
+            }
+            let now = stamp();
+            dirty |= now[..16] != minute[..16];
+            minute = now;
+            let check_file = watch.poll(&app.dir) || fallback.elapsed() >= Duration::from_secs(2);
+            if check_file {
+                fallback = Instant::now()
+            }
+            match app.tick(check_file) {
+                Ok(change) => dirty |= change,
+                Err(e) => {
+                    app.notice = e.to_string();
+                    dirty = true
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub fn run(dev: bool) -> Result<()> {
+    ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "Eko needs a terminal. Use eko read for non-interactive access."
+    );
+    if dev && std::env::var_os("EKO_RUST_RELOAD").is_none() {
+        let state = tempfile::NamedTempFile::new()?;
+        let exe = std::env::current_exe()?;
+        loop {
+            let status = std::process::Command::new(&exe)
+                .arg("--dev")
+                .env("EKO_RUST_RELOAD", state.path())
+                .status()?;
+            if status.code() != Some(75) {
+                ensure!(status.success(), "Eko stopped");
+                return Ok(());
+            }
+        }
+    }
+    let mut app = App::new(dev)?;
+    let path = std::env::var_os("EKO_RUST_RELOAD").map(PathBuf::from);
+    if dev
+        && let Some(ref p) = path
+        && p.metadata()?.len() > 0
+    {
+        let state: V = serde_json::from_slice(&fs::read(p)?)?;
+        app.open(strval(&state["date"]))?;
+        app.carried = state["carried"].as_str().map(str::to_owned);
+        app.current = strval(&state["current"]).into();
+        app.editor = field(strval(&state["draft"]));
+        app.edit = state["edit"].clone();
+    }
+    interactive(&mut app)?;
+    if app.reload {
+        let p = path.context("Missing dev state")?;
+        fs::write(
+            p,
+            serde_json::to_vec(
+                &json!({"date":app.day.date,"current":app.current,"carried":app.carried,"draft":app.draft(),"edit":app.edit}),
+            )?,
+        )?;
+        std::process::exit(75)
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use std::process::Command;
+
+    // Child-only environment overrides keep shared test processes and the user's
+    // config isolated even when cargo runs tests concurrently.
+    fn isolated(name: &str, test: impl FnOnce() -> Result<()>) {
+        if std::env::var("EKO_FIXTURE").as_deref() == Ok(name) {
+            test().unwrap();
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("ui::tests::{name}")])
+            .env("EKO_CONFIG_PATH", t.path().join("config.json"))
+            .env("EKO_FIXTURE", name)
+            .env("HOME", t.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    fn setup() -> Result<App> {
+        let mut a = App::new(false)?;
+        assert!(a.mode == Tutorial(0));
+        a.key(KeyEvent::new(Esc, M::NONE))?;
+        assert!(a.mode == Dir);
+        a.key(KeyEvent::new(Enter, M::NONE))?;
+        Ok(a)
+    }
+    fn write(a: &mut App, s: &str) -> Result<()> {
+        a.editor = field(s);
+        a.save()
+    }
+    fn yesterday(a: &mut App) -> Result<String> {
+        write(a, "yesterday")?;
+        let old = date(&today())?.pred_opt().unwrap().to_string();
+        let file = a.dir.join(format!("{}.jsonl", today()));
+        let mut h = a.day.header.clone();
+        h["date"] = json!(old);
+        fs::write(
+            a.dir.join(format!("{old}.jsonl")),
+            format!("{h}\n{}\n", a.day.entries[0]),
+        )?;
+        fs::remove_file(file)?;
+        a.day = Day::load(&a.dir, &old)?;
+        a.current = old.clone();
+        Ok(old)
+    }
+    #[test]
+    fn rollover_draft() {
+        isolated("rollover_draft", || {
+            let mut a = setup()?;
+            let old = yesterday(&mut a)?;
+            let leaf = a.day.leaf.clone();
+            a.editor = field("through midnight");
+            a.tick(false)?;
+            assert_eq!(a.day.date, old);
+            a.save()?;
+            assert_eq!(a.day.header["continuedFrom"]["entryId"], leaf);
+            assert_eq!(a.day.header["continuedFrom"]["date"], old);
+            assert_eq!(a.day.entries.len(), 1);
+            assert_eq!(a.day.date, today());
+            Ok(())
+        })
+    }
+    #[test]
+    fn rollover_other_instance_open() {
+        isolated("rollover_other_instance_open", || {
+            let mut a = setup()?;
+            let old = yesterday(&mut a)?;
+            a.editor = field("midnight");
+            let other = update(&a.dir, &today(), Op::Append("other terminal"), None)?;
+            a.save()?;
+            assert_eq!(a.day.header["continuedFrom"]["date"], old);
+            assert_eq!(a.day.entries[0], other.entries[0]);
+            assert_eq!(a.day.entries[1]["parentId"], other.leaf);
+            Ok(())
+        })
+    }
+    #[test]
+    fn view_only_branch() {
+        isolated("view_only_branch", || {
+            let mut a = setup()?;
+            let old = yesterday(&mut a)?;
+            a.current = today();
+            let before = a.day.raw.clone();
+            a.command("tree")?;
+            for key in ['e', 'd', 'l'] {
+                assert!(a.key(KeyEvent::new(Char(key), M::NONE)).is_err());
+            }
+            a.key(KeyEvent::new(Enter, M::NONE))?;
+            assert_eq!(Day::load(&a.dir, &old)?.raw, before);
+            Ok(())
+        })
+    }
+    #[test]
+    fn rollover_empty() {
+        isolated("rollover_empty", || {
+            let mut a = setup()?;
+            yesterday(&mut a)?;
+            assert!(a.tick(false)?);
+            assert!(a.day.header.get("continuedFrom").is_none());
+            assert_eq!(a.day.date, today());
+            Ok(())
+        })
+    }
+    #[test]
+    fn rollover_edit() {
+        isolated("rollover_edit", || {
+            let mut a = setup()?;
+            let old = yesterday(&mut a)?;
+            a.edit = a.day.entries[0].clone();
+            write(&mut a, "revision")?;
+            let day = Day::load(&a.dir, &old)?;
+            assert_eq!(day.entries[0]["history"][0]["text"], "yesterday");
+            assert_eq!(day.entries[0]["text"], "revision");
+            assert!(a.day.entries.is_empty());
+            assert!(update(&a.dir, &old, Op::Append("blocked"), None).is_err());
+            Ok(())
+        })
+    }
+    #[test]
+    fn stale_edit() {
+        isolated("stale_edit", || {
+            let mut a = setup()?;
+            write(&mut a, "original")?;
+            a.edit = a.day.entries[0].clone();
+            let key = strval(&a.edit["id"]);
+            let external = update(&a.dir, &today(), Op::Edit(key, &a.edit, "external"), None)?;
+            assert!(write(&mut a, "mine").is_err());
+            assert_eq!(a.draft(), "mine");
+            assert!(a.tick(true)?);
+            assert_eq!(a.day.raw, external.raw);
+            assert_eq!(a.draft(), "mine");
+            Ok(())
+        })
+    }
+    #[test]
+    fn archive_draft() {
+        isolated("archive_draft", || {
+            let mut a = setup()?;
+            let old = yesterday(&mut a)?;
+            a.open(&today())?;
+            a.editor = field("unsent");
+            a.open(&old)?;
+            a.key(KeyEvent::new(Enter, M::NONE))?;
+            assert_eq!(a.day.entries.len(), 1);
+            for c in "/today".chars() {
+                a.key(KeyEvent::new(Char(c), M::NONE))?
+            }
+            a.key(KeyEvent::new(Enter, M::NONE))?;
+            assert_eq!(a.day.date, today());
+            assert_eq!(a.draft(), "unsent");
+            Ok(())
+        })
+    }
+    #[test]
+    fn history_and_delete() {
+        isolated("history_and_delete", || {
+            let mut a = setup()?;
+            for text in ["A", "B", "C"] {
+                write(&mut a, text)?
+            }
+            let id = a.day.entries[1]["id"].as_str().unwrap().to_owned();
+            for text in ["B1", "B2", "B2"] {
+                a.edit = a.day.entries[1].clone();
+                write(&mut a, text)?
+            }
+            let e = &a.day.entries[1];
+            assert_eq!(e["history"].as_array().unwrap().len(), 2);
+            assert_eq!(e["history"][1]["text"], "B1");
+            update(&a.dir, &today(), Op::Label(&id, "idea"), None)?;
+            update(&a.dir, &today(), Op::Cursor(&id), None)?;
+            let day = update(&a.dir, &today(), Op::Delete(&id, e), None)?;
+            assert_eq!(day.entries[1]["parentId"], day.entries[0]["id"]);
+            assert_eq!(day.leaf, day.entries[0]["id"]);
+            assert!(day.labels.is_empty() && day.issues.is_empty());
+            Ok(())
+        })
+    }
+    #[test]
+    fn render() {
+        isolated("render", || {
+            let mut a = setup()?;
+            write(&mut a, "first #tag")?;
+            write(&mut a, "next")?;
+            let mut t = Terminal::new(TestBackend::new(140, 32))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            let b = t.backend().buffer();
+            assert_eq!(b[(24, 4)].symbol(), "f");
+            assert_eq!(b[(24, 5)].symbol(), " ");
+            assert_eq!(b[(24, 7)].symbol(), "n");
+            assert_eq!(b[(0, 26)].symbol(), "┌");
+            assert_eq!(b[(139, 30)].symbol(), "┘");
+            a.command("tree")?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            assert_eq!(t.backend().buffer()[(19, 1)].symbol(), "┌");
+            for (w, h) in [(16, 9), (40, 16), (80, 24), (112, 34)] {
+                let mut t = Terminal::new(TestBackend::new(w, h))?;
+                for mode in [
+                    Tree,
+                    Archive,
+                    Dir,
+                    Tutorial(2),
+                    Write,
+                    Label,
+                    Delete,
+                    Help,
+                    Filter,
+                ] {
+                    a.mode = mode;
+                    t.draw(|f| view::draw(f, &mut a))?;
+                }
+            }
+            Ok(())
+        })
+    }
+}

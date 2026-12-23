@@ -1,0 +1,26 @@
+eko — Pi-style daily terminal journal (JSONL tree)
+
+Usage:
+  eko                                    Open today's journal TUI
+  eko --dev                              Open in dev mode (enables /reload & Ctrl+R)
+  eko dir                                Print current journal directory
+  eko dir set <path>                     Move all daily journals to <path>
+  eko read [spec] [--json] [--all-branches]
+                                         Read entries (spec: today, yesterday, 7d, YYYY-MM-DD, A..B)
+  eko doctor [--json]                    Validate journals without changing files
+  eko schema                             Print JSONL schema & agent usage guide
+  eko --help | --version
+
+In-TUI commands:
+  /tree    Navigate branches; on today, edit, label, or delete (Ctrl+T)
+  /archive Open archive of past journals (Ctrl+O, alias: /open)
+  /prev    Jump to the linked previous journal (or prior day)
+  /next    Jump to the next newer journal
+  /today   Return to today's journal
+  /dir     Change journal directory and move all daily journals
+  /help    Show commands and the current version
+  /tutorial Replay the first-run dialog (dev mode only)
+  /reload  Reload latest build in-place (dev mode only, Ctrl+R)
+  /quit    Exit eko
+
+Past days are read-only: no new entries, edits, labels, or saved branch switches. /today writes again.

@@ -1,0 +1,30 @@
+# eko Journal Format (eko/v1)
+
+Daily journals are standalone JSONL files named `YYYY-MM-DD.jsonl`
+inside the configured journal directory (discoverable via `eko dir`).
+
+New IDs are UUIDv7. Legacy IDs remain valid. Edits and deletes replace files atomically.
+
+## Record Types
+1. Day header (line 1):
+   {"type":"day","schema":"eko/v1","date":"YYYY-MM-DD","tz":"+05:30","createdAt":"ISO-8601","continuedFrom":{"date":"YYYY-MM-DD","entryId":"opaque-id|null","file":"YYYY-MM-DD.jsonl"}}
+   - `continuedFrom` is optional; present when an entry started before midnight was submitted after 00:00 rollover.
+
+2. Entry node (tree node):
+   {"type":"entry","id":"opaque-id","parentId":"opaque-id|null","ts":"ISO-8601","text":"...","tags":["tag"],"editedAt":"optional-ISO","history":[{"ts":"ISO-8601","text":"..."}]}
+   - `parentId` links entries into a Pi-style session tree.
+   - `text` is always the latest version; `ts` is the original creation time.
+   - `editedAt` and `history` (oldest -> newest prior versions) are added only on edited entries.
+
+3. Label node (bookmark):
+   {"type":"label","id":"opaque-id","targetId":"entry-id","ts":"ISO-8601","label":"name"}
+   - Empty `label` clears the bookmark.
+
+4. Cursor node (active branch pointer):
+   {"type":"cursor","leafId":"entry-id|null","ts":"ISO-8601"}
+
+## Agent CLI Commands
+- `eko dir`                              Print journal directory path
+- `eko read [today|yesterday|YYYY-MM-DD|7d|YYYY-MM-DD..YYYY-MM-DD] [--json] [--all-branches]`
+                                         Read resolved active-branch entries (deduplicated)
+- `eko schema`                           Print this specification
