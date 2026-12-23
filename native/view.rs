@@ -8,6 +8,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 use std::collections::{HashMap, HashSet};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 const fn gray(n: u8) -> Color {
     Color::Rgb(n, n, n)
@@ -316,6 +317,89 @@ fn commands(f: &mut Frame, options: &[Command], choice: usize, inner: u16) -> u1
     }
     height
 }
+// TextArea tracks logical lines and character indices. Only the view should
+// know the terminal width, since two sessions may be editing the same draft.
+fn editor_rows(
+    lines: &[String],
+    (cy, cx): (usize, usize),
+    width: usize,
+) -> (Vec<String>, (usize, usize)) {
+    let mut rows = Vec::new();
+    let mut cursor = (0, 0);
+    let breakable = |c: char| c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{202f}');
+    for (i, text) in lines.iter().enumerate() {
+        let mut row = String::new();
+        let mut used = 0;
+        let mut col = 0;
+        for token in text.split_inclusive(breakable) {
+            let word = token.trim_end_matches(breakable);
+            if used > 0 && used + word.width() > width {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            // Only oversized words need to break inside a word. Keep emoji
+            // sequences and combining marks together even at the right edge.
+            for (offset, cluster) in token.grapheme_indices(true) {
+                let cells = cluster.width();
+                let next = col + cluster.chars().count();
+                let at_cursor = i == cy && (col..next).contains(&cx);
+                if used + cells > width {
+                    // A separator after a full word is the break itself.
+                    // Keep it in the draft without indenting the next row.
+                    if offset == word.len() && !word.is_empty() {
+                        if at_cursor {
+                            cursor = (rows.len(), used);
+                        }
+                        col = next;
+                        continue;
+                    }
+                    rows.push(std::mem::take(&mut row));
+                    used = 0;
+                }
+                if at_cursor {
+                    cursor = (rows.len(), used);
+                }
+                row.push_str(cluster);
+                used += cells;
+                col = next;
+            }
+        }
+        if i == cy && col == cx {
+            cursor = (rows.len(), used);
+        }
+        rows.push(row);
+    }
+    (rows, cursor)
+}
+
+#[test]
+fn word_wrap_cursor() {
+    let lines = ["one two three".to_owned(), "".into(), "abcd ef".into()];
+    let (rows, cursor) = editor_rows(&lines, (0, 8), 8);
+    assert_eq!(rows, ["one two ", "three", "", "abcd ef"]);
+    assert_eq!(cursor, (1, 0));
+    assert_eq!(editor_rows(&lines, (0, 10), 8).1, (1, 2));
+    assert_eq!(editor_rows(&lines, (1, 0), 8).1, (2, 0));
+    assert_eq!(editor_rows(&lines, (2, 7), 8).1, (3, 7));
+    let full = ["123456 next".to_owned()];
+    assert_eq!(editor_rows(&full, (0, 6), 6).1, (0, 6));
+    assert_eq!(
+        editor_rows(&full, (0, 7), 6),
+        (vec!["123456".into(), "next".into()], (1, 0))
+    );
+}
+
+#[test]
+fn wrap_long_and_wide_words() {
+    let text = "go abcde👩‍💻e\u{301}fghi";
+    let (rows, cursor) = editor_rows(&[text.to_owned()], (0, text.chars().count()), 6);
+    assert_eq!(rows, ["go ", "abcde", "👩‍💻e\u{301}fgh", "i"]);
+    assert_eq!(cursor, (3, 1));
+    let (rows, cursor) = editor_rows(&["  hi 世界".into()], (0, 7), 7);
+    assert_eq!(rows, ["  hi ", "世界"]);
+    assert_eq!(cursor, (1, 4));
+}
+
 fn editor(f: &mut Frame, a: &App) -> u16 {
     let Rect {
         width: w,
@@ -327,27 +411,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
     let inner = w - 10;
     let menu = commands(f, &options, a.choice, inner);
     let cap = (h - menu - 7).clamp(1, 12);
-    let width = inner as usize;
-    let mut rows = vec![];
-    let (cy, cx) = a.editor.cursor();
-    let mut cursor = (0, 0);
-    for (i, s) in a.editor.lines().iter().enumerate() {
-        let mut row = String::new();
-        for (j, c) in s.chars().enumerate() {
-            let n = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-            if row.width() + n > width {
-                rows.push(std::mem::take(&mut row))
-            }
-            if (i, j) == (cy, cx) {
-                cursor = (rows.len(), row.width())
-            }
-            row.push(c)
-        }
-        if i == cy && cx == s.chars().count() {
-            cursor = (rows.len(), row.width())
-        }
-        rows.push(row)
-    }
+    let (rows, cursor) = editor_rows(a.editor.lines(), a.editor.cursor(), inner as usize);
     let visible = cap.min(rows.len().min(65535) as u16);
     let top = h - menu - visible - 5;
     let border = if past {

@@ -2025,6 +2025,33 @@ mod tests {
         })
     }
     #[test]
+    fn wrap_shared_draft() {
+        isolated("wrap_shared_draft", || {
+            let mut a = setup()?;
+            let text = "hello quiet world\nsecond  line";
+            a.process(Event::Paste(text.into()))?;
+            a.editor.move_cursor(CursorMove::Jump(0, 8));
+            let mut t = Terminal::new(TestBackend::new(20, 24))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            let b = t.backend().buffer();
+            let row = |y| (6..16).map(|x| b[(x, y)].symbol()).collect::<String>();
+            assert_eq!(row(15).trim_end(), "hello");
+            assert_eq!(row(16).trim_end(), "quiet");
+            assert_eq!(row(17).trim_end(), "world");
+            assert_eq!(t.get_cursor_position()?, (8, 16).into());
+            a.process(press(Char('X')))?;
+            let mut b = App::new(false)?;
+            b.recover(None)?;
+            let mut wide = Terminal::new(TestBackend::new(80, 24))?;
+            wide.draw(|f| view::draw(f, &mut b))?;
+            assert_eq!(b.editor.cursor(), (0, 9));
+            assert_eq!(wide.get_cursor_position()?, (15, 18).into());
+            b.process(press(Enter))?;
+            assert_eq!(b.day.entries[0]["text"], "hello quXiet world\nsecond  line");
+            Ok(())
+        })
+    }
+    #[test]
     fn render() {
         isolated("render", || {
             let mut a = setup()?;

@@ -16,6 +16,7 @@ Ideas parked for post-v1 iterations:
 - [x] **File-over-app external edit safety:** Trailing-newline guard before appending, pre-write freshness check (prevents accidental forks across concurrent terminals), and live directory-level `fs.watch` + stat fallback reload without touching unsent drafts.
 
 ## Multi-Year Browsing & Insights
+- [ ] **Weather metadata (parked)** Only include weather with explicit OS location permission. Keep location out of journal entries and save normally when weather is unavailable.
 - [ ] **Full-text search (`/search` / `Ctrl+F`):** Cross-day search overlay with `#tag`, `after:`, `before:`, and `label:` filters.
 - [ ] **Cross-day tag & label streams (`/tags`, `/labels`):** View the full multi-year timeline of any `#tag` or bookmarked label in one stream.
 - [ ] **On This Day (`/otd`):** Stack the current calendar date across all previous years.
