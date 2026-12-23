@@ -275,8 +275,8 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
 // Match the Pi editor's inset suggestion list. Only the selected text is inverted.
 fn commands(f: &mut Frame, options: &[Command], choice: usize, inner: u16) -> u16 {
     let h = f.area().height;
-    let capacity = (h - 9).min(7) as usize;
-    if options.is_empty() || capacity == 0 {
+    let capacity = (h - 9).clamp(1, 7) as usize;
+    if options.is_empty() {
         return 1;
     }
     let counter = options.len() > capacity.min(6) && capacity > 1;

@@ -144,6 +144,17 @@ impl App {
             "journal":self.dir,"source":self.day.date,"createdAt":self.day.header["createdAt"]
         })
     }
+    fn can_start_command(&self) -> bool {
+        self.mode == Write
+            && self.edit.is_null()
+            && !self.command_mode
+            && (self.past()
+                || self.editor.lines()[self.editor.cursor().0]
+                    .chars()
+                    .all(|c| {
+                        c.is_whitespace() || unicode_width::UnicodeWidthChar::width(c) == Some(0)
+                    }))
+    }
     fn sharing(&self) -> bool {
         !self.dir.as_os_str().is_empty()
             && self.mode == Write
@@ -828,11 +839,7 @@ impl App {
             }
             // Command intent comes from the keystroke, never the contents
             // of a restored, pasted, or already populated editor.
-            Char('/')
-                if self.edit.is_null()
-                    && !self.command_mode
-                    && (self.past() || self.draft().is_empty()) =>
-            {
+            Char('/') if self.can_start_command() => {
                 if self.past() && !self.draft().is_empty() {
                     self.carried = Some(self.draft());
                 }
@@ -912,12 +919,15 @@ impl App {
             return self.event(e);
         }
         self.retry_until = None;
+        // Decide against the visible line before pulling remote changes. Some
+        // terminals deliver a single slash as bracketed paste.
+        if (matches!(e, Event::Key(k) if k.code == Char('/'))
+            || matches!(&e, Event::Paste(s) if s == "/"))
+            && self.can_start_command()
+        {
+            return self.key(KeyEvent::new(Char('/'), M::NONE));
+        }
         if self.sharing() {
-            // A command started at a visibly empty prompt stays local even
-            // when another terminal has just started composing.
-            if matches!(e, Event::Key(k) if k.code == Char('/')) && self.draft().is_empty() {
-                return self.event(e);
-            }
             let channel = Shared::acquire()?;
             let destructive = matches!(e,Event::Key(k) if k.code==Enter && k.modifiers.is_empty() || k.code==Char('c') && k.modifiers.contains(M::CONTROL));
             let before = destructive.then(|| self.shared.clone());
@@ -1476,6 +1486,28 @@ mod tests {
         })
     }
     #[test]
+    fn blank_line_commands() {
+        isolated("blank_line_commands", || {
+            let mut a = setup()?;
+            for text in ["", "  ", "\u{200b}", "my draft\n"] {
+                if !text.is_empty() {
+                    a.process(Event::Paste(text.into()))?;
+                }
+                for slash in [press(Char('/')), Event::Paste("/".into())] {
+                    a.process(slash)?;
+                    assert_eq!(a.options()[0].0, "tree");
+                    let mut other = App::new(false)?;
+                    other.recover(None)?;
+                    assert_eq!(other.draft(), text);
+                    a.process(press(Esc))?;
+                    assert_eq!(a.draft(), text);
+                }
+                a.process(Event::Key(KeyEvent::new(Char('c'), M::CONTROL)))?;
+            }
+            Ok(())
+        })
+    }
+    #[test]
     fn literal_slash_draft() {
         isolated("literal_slash_draft", || {
             let mut a = setup()?;
@@ -1711,6 +1743,9 @@ mod tests {
         isolated("slash_menu", || {
             let mut a = setup()?;
             a.key(KeyEvent::new(Char('/'), M::NONE))?;
+            let mut short = Terminal::new(TestBackend::new(40, 9))?;
+            short.draw(|f| view::draw(f, &mut a))?;
+            assert_eq!(short.backend().buffer()[(3, 7)].symbol(), "→");
             for (w, expected) in [
                 (
                     140,

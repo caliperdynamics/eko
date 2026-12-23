@@ -98,6 +98,10 @@ def test(root):
     a.send('\r\rfirst practice\r\r\r')
     assert path.exists() and not entries(), a.last[-600:]
     assert cli("dir").strip()==str(folder)
+    for slash in ["/", "\x1b[200~/\x1b[201~", "  /", "\u200b/"]:
+        assert "/tree" in visible(a.send(slash)), a.last[-500:]
+        a.send("\x1b")
+        a.send("\x03")
     a.send("hello #One (#one) https://x/#abc\r")
     assert entries()[0]["tags"] == ["one"], a.last[-500:]
     a.send("\x1b[200~こんにちは\nsecond line\x1b[201~\r")
