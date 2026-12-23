@@ -31,6 +31,14 @@ fn line(f: &mut Frame, x: u16, y: u16, w: u16, s: impl Into<Row>) {
         f.render_widget(s.into(), Rect::new(x, y, w, 1))
     }
 }
+fn half_block(top: Color, bottom: Color) -> Span<'static> {
+    match (top, bottom) {
+        (Color::Reset, Color::Reset) => Span::raw(" "),
+        (Color::Reset, bottom) => "▄".fg(bottom),
+        (top, Color::Reset) => "▀".fg(top),
+        (top, bottom) => "▀".fg(top).bg(bottom),
+    }
+}
 fn logo() -> Vec<Row> {
     let word = [
         "###..#..#...##.",
@@ -65,12 +73,7 @@ fn logo() -> Vec<Row> {
         .map(|y| {
             Line::from(
                 (0..25)
-                    .map(|x| match (pixel(x, y), pixel(x, y + 1)) {
-                        (Color::Reset, Color::Reset) => Span::raw(" "),
-                        (Color::Reset, bottom) => "▄".fg(bottom),
-                        (top, Color::Reset) => "▀".fg(top),
-                        (top, bottom) => "▀".fg(top).bg(bottom),
-                    })
+                    .map(|x| half_block(pixel(x, y), pixel(x, y + 1)))
                     .collect::<Vec<_>>(),
             )
             .centered()
@@ -459,7 +462,11 @@ pub fn draw(f: &mut Frame, a: &mut App) {
                 }
             }
         }
-        overlay(f, a)
+        if let Tutorial(step) = a.mode {
+            dialogue(f, a, step);
+        } else {
+            overlay(f, a)
+        }
     }
 }
 fn help_rows(dev: bool, width: u16) -> Vec<Row> {
@@ -583,6 +590,144 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
     (rows, selected, numbers)
 }
 
+// A smaller version of the journal's halftone mark for the speaker portrait.
+fn portrait(f: &mut Frame, area: Rect, frame: u8) {
+    let pixel = |x: u16, y: u16| {
+        let dx = x.abs_diff(8);
+        let dy = y.abs_diff(8);
+        let r = dx * dx + dy * dy;
+        let radius = u16::from(frame) + 3;
+        let ripple = (radius - 1).pow(2) <= r && r < (radius + 1).pow(2);
+        if r <= 9 {
+            PAPER
+        } else if r <= 36 && (dx + dy).is_multiple_of(2) {
+            if ripple { PAPER } else { LINK }
+        } else if r <= 72 && dx.is_multiple_of(2) && dy.is_multiple_of(2) {
+            if ripple { PAPER } else { MUTE }
+        } else {
+            Color::Reset
+        }
+    };
+    for y in (0..17).step_by(2) {
+        let row = (0..17)
+            .map(|x| half_block(pixel(x, y), pixel(x, y + 1)))
+            .collect::<Vec<_>>();
+        line(f, area.x + 2, area.y + 1 + y / 2, 17, Line::from(row));
+    }
+}
+
+fn dialogue(f: &mut Frame, a: &App, step: u8) {
+    let screen = f.area();
+    let w = if screen.width >= 60 {
+        (screen.width - 4).min(82)
+    } else {
+        screen.width
+    };
+    let wide = w >= 68 && screen.height >= 11;
+    let h = screen.height.min(11);
+    let x = (screen.width - w) / 2;
+    let y = (screen.height - h) / 2;
+    let left = if wide { 20 } else { 0 };
+    let top = if wide { 3 } else { 0 };
+    let frame = Block::bordered().fg(PAPER).bg(PANEL);
+    let text_box = Rect::new(x + left, y + top, w - left, h - top);
+    f.render_widget(Clear, text_box);
+    f.render_widget(frame.clone(), text_box);
+    let plate = Style::new().bg(BAR).fg(PAPER);
+    if wide {
+        let face = Rect::new(x, y, 21, h);
+        let name = Rect::new(x + left, y + 1, 11, 3);
+        f.render_widget(Clear, face);
+        f.render_widget(frame.clone(), face);
+        portrait(f, face, a.speech_frame);
+        f.render_widget(Clear, name);
+        f.render_widget(frame, name);
+        line(
+            f,
+            name.x + 1,
+            name.y + 1,
+            9,
+            "   EKO   ".set_style(plate).bold(),
+        );
+        for (cx, cy, c) in [
+            (name.x, name.y, "├"),
+            (name.x, text_box.y, "├"),
+            (name.right() - 1, text_box.y, "┴"),
+            (name.x, text_box.bottom() - 1, "┴"),
+        ] {
+            line(f, cx, cy, 1, c.fg(PAPER));
+        }
+    } else {
+        line(f, x + 2, y, 7, " ◉ EKO ".set_style(plate));
+    }
+    if w >= 24 {
+        let progress = match step {
+            0 => " ◆ ◇ ◇ ",
+            1 => " ◇ ◆ ◇ ",
+            _ => " ◇ ◇ ◆ ",
+        };
+        line(f, x + w - 9, text_box.y, 7, progress.fg(PAPER));
+    }
+    let pad = if w < 34 { 1 } else { 3 };
+    let tx = text_box.x + pad;
+    let width = text_box.width - 2 * pad;
+    let footer = y + h - 2;
+    let tiny = width < 28;
+    let message = match (step, tiny) {
+        (0, false) => {
+            "Hi, I'm Eko. Let's log a moment.\n\nType a thought and press Enter.\nI'll add the time."
+        }
+        (1, false) => "What are you doing right now?\nThis is practice. I won't save it.",
+        (_, false) => {
+            "I'll save each day in its own file.\nUse / for commands or /open for past days."
+        }
+        (0, true) => "I'm Eko. Write a thought. Press Enter. I'll add the time.",
+        (1, true) => "Try a line. I won't save it.",
+        (_, true) => "/ for commands\n/open for past days",
+    };
+    let start = text_box.y + if wide { 2 } else { 1 };
+    let end = footer - u16::from(step == 1);
+    let mut body = Rect::new(tx, start, width, end - start);
+    if step == 2 {
+        line(f, tx, body.y, width, a.practice.clone().fg(PAPER));
+        let gap = if body.height >= 4 { 2 } else { 1 };
+        body.y += gap;
+        body.height -= gap;
+    }
+    f.render_widget(
+        Paragraph::new(message).fg(BODY).wrap(Wrap { trim: true }),
+        body,
+    );
+    if step == 1 {
+        line(f, tx, end, 2, "> ".fg(PAPER));
+        f.render_widget(&a.input, Rect::new(tx + 2, end, width - 2, 1));
+    }
+    let next = match step {
+        0 => "Next",
+        1 => "Try it",
+        _ if a.dir.as_os_str().is_empty() => "Choose folder",
+        _ => "Write",
+    };
+    let action = if tiny {
+        "Enter ▸".to_owned()
+    } else {
+        format!("Enter  {next} ▸")
+    };
+    let hint = if width < 33 { "Esc" } else { "Esc  Skip" };
+    if a.notice.is_empty() {
+        line(f, tx, footer, width, hint.fg(MUTE));
+        line(
+            f,
+            tx,
+            footer,
+            width,
+            Line::from(action).fg(PAPER).right_aligned(),
+        );
+    } else {
+        line(f, tx, footer, width, a.notice.clone().fg(PAPER));
+    }
+}
+
 fn overlay(f: &mut Frame, a: &App) {
     let screen = f.area();
     let w = screen.width.min(102);
@@ -600,7 +745,6 @@ fn overlay(f: &mut Frame, a: &App) {
     };
     let visible = rows.len().clamp(1, max_rows as usize) as u16;
     let h = screen.height.saturating_sub(2).min(match a.mode {
-        Tutorial(_) => 27,
         Dir | Label | Delete => 10,
         Help => {
             if a.dev {
@@ -617,7 +761,6 @@ fn overlay(f: &mut Frame, a: &App) {
     f.render_widget(Clear, rect);
     f.render_widget(Block::bordered().fg(PAPER).bg(PANEL), rect);
     let (title, help) = match a.mode {
-        Tutorial(_) => ("EKO", "Enter continue | Esc skip"),
         Dir => ("JOURNAL DIRECTORY", "Enter confirm | Esc cancel"),
         Delete => ("DELETE ENTRY", "Enter delete | Esc cancel"),
         Label => ("LABEL", "Enter save label | Esc cancel"),
@@ -667,7 +810,6 @@ fn overlay(f: &mut Frame, a: &App) {
         Dir => "dir> ",
         Label => "label> ",
         Archive | Filter => "filter> ",
-        Tutorial(2) => "> ",
         _ => "",
     };
     if !prompt.is_empty() {
@@ -709,25 +851,6 @@ fn overlay(f: &mut Frame, a: &App) {
         }
     }
     let body = match a.mode {
-        Tutorial(step) => {
-            if area.height >= 20 && area.width >= 45 {
-                for (i, l) in logo().into_iter().enumerate() {
-                    line(f, area.x, area.y + i as u16, area.width, l)
-                }
-                area.y += 18;
-                area.height -= 18
-            } else if area.height >= 5 {
-                line(f, area.x, area.y, area.width, Line::from("EKO").centered());
-                area.y += 2;
-                area.height -= 2
-            }
-            match step {
-                0 => "Eko is an interstitial journal.\nEvery entry is stamped with the time you wrote it, so a day stays a sequence of moments.".into(),
-                1 => "Those entries live in daily files, in a folder you choose.\nYou can move it later.".into(),
-                2 => "Write a line and press Enter. This practice entry will not be saved.".into(),
-                _ => format!("{}\nYour practice entry was not saved.",a.practice),
-            }
-        }
         Dir => {
             if a.dir.as_os_str().is_empty() {
                 "Choose a folder for your daily journals.".into()
@@ -808,14 +931,7 @@ fn overlay(f: &mut Frame, a: &App) {
     };
     if !body.is_empty() {
         let p = Paragraph::new(body).wrap(Wrap { trim: false }).fg(BODY);
-        f.render_widget(
-            if matches!(a.mode, Tutorial(_)) {
-                p.centered()
-            } else {
-                p
-            },
-            area,
-        )
+        f.render_widget(p, area)
     }
     if !a.notice.is_empty() {
         footer = a.notice.clone()

@@ -22,6 +22,10 @@ Temporary directories may disappear after reboot. Choose a permanent directory f
 
 Enter saves a thought. Shift+Enter inserts a newline in terminals that send a distinct key event. Ctrl+J also works. Ctrl+C cancels an edit or clears a draft. Use /quit to exit. Ctrl+T opens the tree and /open or Ctrl+O opens the day picker. Use /help for the remaining commands. Run with --dev to enable Ctrl+R and /reload after rebuilding.
 
+## First launch
+
+Eko introduces itself, offers a practice line, then shows how that line looks with a timestamp. Enter advances the dialogue. Esc skips to folder selection. Practice text stays in memory and is cleared when the walkthrough ends. To replay it with an existing journal, start `eko --dev` and type `/tutorial` at an empty prompt.
+
 ## Recovery
 
 Rust Eko sessions using the same config share one writing prompt. Type in any terminal and the others follow the text and cursor. Simultaneous keystrokes take effect in order at the shared cursor. Closing a terminal leaves the draft available, even if every terminal closes. Enter logs the draft once and clears all connected prompts. Ctrl+C discards the shared draft everywhere.

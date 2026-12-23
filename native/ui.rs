@@ -79,6 +79,7 @@ pub struct App {
     pub filter: String,
     pub notice: String,
     pub practice: String,
+    pub speech_frame: u8,
     pub quit: bool,
     pub reload: bool,
     history: Vec<String>,
@@ -121,6 +122,7 @@ impl App {
             filter: String::new(),
             notice: String::new(),
             practice: String::new(),
+            speech_frame: 0,
             quit: false,
             reload: false,
             history: vec![],
@@ -479,7 +481,10 @@ impl App {
                 })
             }
             "help" => self.mode = Help,
-            "tutorial" if self.dev => self.mode = Tutorial(0),
+            "tutorial" if self.dev => {
+                self.speech_frame = 0;
+                self.mode = Tutorial(0)
+            }
             "reload" if self.dev => self.reload = true,
             _ => self.notice = "Unknown command · /help".into(),
         }
@@ -633,20 +638,23 @@ impl App {
         let enter = k.code == Enter;
         let input = self.input.lines().join("");
         if let Tutorial(step) = self.mode {
-            if cancel || step == 3 && enter {
+            if cancel || step == 2 && enter {
+                self.practice.clear();
+                self.input = field("");
                 if self.dir.as_os_str().is_empty() {
                     self.command("dir")?
                 } else {
                     self.mode = Write
                 }
             } else if enter {
-                if step == 2 {
+                if step == 1 {
                     ensure!(!input.trim().is_empty(), "Type a line, then press Enter");
                     self.practice = format!("{}  {input}", &stamp()[11..16]);
                     self.input = field("")
                 }
+                self.speech_frame = 0;
                 self.mode = Tutorial(step + 1)
-            } else if step == 2 {
+            } else if step == 1 {
                 self.input.input(k);
             }
             return Ok(());
@@ -990,6 +998,7 @@ impl App {
     fn event(&mut self, e: Event) -> Result<()> {
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
+            Event::Paste(_) if matches!(self.mode, Tutorial(0 | 2)) => {}
             Event::Paste(s) => {
                 if self.mode == Write {
                     if !self.past() || !self.edit.is_null() {
@@ -1085,6 +1094,11 @@ fn interactive(app: &mut App) -> Result<()> {
             notice = Instant::now()
         }
         if clock.elapsed() >= Duration::from_millis(100) {
+            // One short ripple per line of dialogue, with no input delay.
+            if matches!(app.mode, Tutorial(_)) && app.speech_frame < 7 {
+                app.speech_frame += 1;
+                dirty = true;
+            }
             match app.sync_draft() {
                 Ok(changed) => dirty |= changed,
                 Err(e) => {
@@ -1388,6 +1402,64 @@ mod tests {
             assert!(a.tick(true)?);
             assert_eq!(a.day.raw, external.raw);
             assert_eq!(a.draft(), "mine");
+            Ok(())
+        })
+    }
+    #[test]
+    fn tutorial_dialogue() {
+        isolated("tutorial_dialogue", || {
+            let mut a = App::new(false)?;
+            a.process(Event::Paste("ignored".into()))?;
+            for step in 0..3 {
+                assert!(a.mode == Tutorial(step));
+                for (w, h) in [(16, 9), (34, 9), (40, 12), (72, 11), (80, 24), (120, 35)] {
+                    let mut t = Terminal::new(TestBackend::new(w, h))?;
+                    t.draw(|f| view::draw(f, &mut a))?;
+                    let b = t.backend().buffer();
+                    let rows: Vec<String> = (0..h)
+                        .map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect())
+                        .collect();
+                    let screen = rows.join("\n");
+                    assert!(
+                        screen.contains("EKO")
+                            && screen.contains("Enter")
+                            && screen.contains("Esc"),
+                        "{screen}"
+                    );
+                    if w >= 72 {
+                        assert!(screen.contains("├─────────┴") && screen.contains("▀"));
+                    }
+                    match step {
+                        0 => assert!(screen.contains("time."), "{screen}"),
+                        1 => assert!(
+                            screen.contains("save it.") && screen.contains(">"),
+                            "{screen}"
+                        ),
+                        _ => assert!(
+                            screen.contains("/open")
+                                && screen.contains("Tea")
+                                && screen.contains("days"),
+                            "{screen}"
+                        ),
+                    }
+                }
+                if step == 1 {
+                    assert!(a.process(press(Enter)).is_err());
+                    a.process(Event::Paste("Tea".into()))?;
+                }
+                a.process(press(Enter))?;
+            }
+            assert!(a.mode == Dir && a.practice.is_empty());
+            a.process(press(Enter))?;
+            assert!(a.mode == Write && a.day.entries.is_empty());
+            assert!(a.draft().is_empty());
+            assert!(Shared::acquire()?.read()? == Some(V::Null));
+            a.dev = true;
+            a.command("tutorial")?;
+            a.process(press(Enter))?;
+            a.process(press(Char('x')))?;
+            a.process(press(Esc))?;
+            assert!(a.mode == Write && a.input.lines()[0].is_empty());
             Ok(())
         })
     }

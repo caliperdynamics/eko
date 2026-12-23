@@ -94,8 +94,12 @@ def test(root):
     def entries():
         return [v for v in records() if v["type"]=="entry"]
     a = Terminal()
-    assert 'interstitial' in a.last, a.last[-600:]
-    a.send('\r\rfirst practice\r\r\r')
+    assert "I'm Eko" in a.last, a.last[-600:]
+    assert "practice" in a.send('\r')
+    a.send("first practice")
+    preview=a.send('\r')
+    assert '/open' in preview and 'first practice' in preview, preview[-700:]
+    a.send('\r\r')
     assert path.exists() and not entries(), a.last[-600:]
     assert cli("dir").strip()==str(folder)
     for slash in ["/", "\x1b[200~/\x1b[201~", "  /", "\u200b/"]:
