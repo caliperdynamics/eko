@@ -9,7 +9,7 @@ name = "eko"
 path = "native/main.rs"
 
 [dependencies]
-eko_core = { git = "https://github.com/caliperdynamics/eko_core.git", rev = "7b8e85036d46c51d4342ba2cf7f6168621e383ed", version = "=0.1.0" }
+eko_core = { git = "https://github.com/caliperdynamics/eko_core.git", rev = "0af6e58c1b2903f9bdedef603bc1040ab0667581", version = "=0.1.0" }
 anyhow = "1"
 chrono = "0.4"
 crossterm = "0.28"
