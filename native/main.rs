@@ -1,4 +1,5 @@
 use eko_core::{config, range, recovery, store};
+mod clipboard;
 mod folder;
 mod lists;
 mod tutorial;

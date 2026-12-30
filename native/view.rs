@@ -578,7 +578,7 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("Shift+Enter", "Newline inside an entry"),
         ("Ctrl+C", "Clear the shared draft or cancel a local edit"),
         ("/help", "Show this menu"),
-        ("/tree", "Branches, edit, label, delete (Ctrl+T)"),
+        ("/tree", "c copy, e edit, l label, d delete (Ctrl+T)"),
         ("/open", "Open a journal by date (Ctrl+O)"),
         ("/lists", "Browse hashtags or open /lists:todo"),
         ("/prev", "Linked previous journal, or the prior day"),
@@ -1046,10 +1046,13 @@ fn overlay(f: &mut Frame, a: &mut App) {
         Archive => ("ARCHIVE", "↑/↓ select | Enter open day | Esc cancel"),
         Help => ("HELP", "Esc close"),
         Filter => ("TREE", "Type to filter | Enter browse | Esc clear"),
-        Tree if a.past() => ("TREE", "Enter view | / filter | Esc close | read-only"),
+        Tree if a.past() => (
+            "TREE",
+            "c copy | Enter view | / filter | Esc close | read-only",
+        ),
         _ => (
             "TREE",
-            "Enter switch | e edit | l label | d delete | / filter | Esc close",
+            "c copy | Enter switch | e edit | l label | d delete | / filter | Esc close",
         ),
     };
     let title = match a.mode {

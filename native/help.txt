@@ -12,7 +12,7 @@ Usage:
   eko --help | --version
 
 In-TUI commands:
-  /tree    Navigate branches; on today, edit, label, or delete (Ctrl+T)
+  /tree    Navigate branches (Ctrl+T), c to copy. Edit, label or delete today.
   /lists   Browse hashtag lists across days or open /lists:todo directly
            i date and time, e edit item, d remove, t list trash
   /open    Open a journal by date (Ctrl+O)
@@ -27,6 +27,7 @@ In-TUI commands:
   /reload  Reload latest build in-place (dev mode only, Ctrl+R)
   /quit    Exit eko
 
+Drag to select text and use your terminal’s copy shortcut. PgUp/PgDn scroll.
 Sessions using the same config share a draft. Closing the terminal keeps it.
 Enter logs it once. Ctrl+C clears it everywhere. Commands and edits stay local.
 Past days are read-only except for explicit restoration from /trash and edits begun before midnight.

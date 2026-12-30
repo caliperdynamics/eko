@@ -66,6 +66,14 @@ These commands are available in Eko 0.2.0. Check `/help` for the commands in you
 | `/help`                       | Show commands and the version.                                                                     |
 | `/quit`                       | Exit Eko.                                                                                          |
 
+### Copy an entry
+
+Drag over text and use your terminal’s Copy shortcut, usually **Command+C** on macOS or **Ctrl+Shift+C** on Linux. Use **Page Up** and **Page Down** to scroll the journal.
+
+To copy a whole entry without its timestamp, press **Ctrl+T**, select it with the arrow keys, and press **c**. This preserves line breaks and works on past days. Press **Esc** to return to writing.
+
+Eko uses `pbcopy` on macOS and `wl-copy`, `xclip`, or `xsel` on Linux.
+
 ### Branches and revisions
 
 To pick up an earlier train of thought, open `/tree`, select an earlier entry from today, and press **Enter**. Your next entry starts a branch there. The journal shows one branch at a time. Reopen `/tree` to switch back.

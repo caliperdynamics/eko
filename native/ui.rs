@@ -7,7 +7,7 @@ use crossterm::{
     event::{
         self, Event,
         KeyCode::{Backspace, Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up},
-        KeyEvent, KeyEventKind, KeyModifiers as M, MouseEventKind,
+        KeyEvent, KeyEventKind, KeyModifiers as M,
     },
     execute, queue, terminal,
 };
@@ -1101,7 +1101,10 @@ impl App {
                 } else if let Some((i, _)) = self.tree_rows().get(self.selected) {
                     let e = &self.day.entries[*i];
                     let key = strval(&e["id"]);
-                    if enter {
+                    if k.code == Char('c') && k.modifiers.is_empty() {
+                        crate::clipboard::copy(strval(&e["text"]))?;
+                        self.notice = "Entry copied".into();
+                    } else if enter {
                         if self.past() {
                             self.day.leaf = e["id"].clone()
                         } else {
@@ -1369,11 +1372,6 @@ impl App {
                     self.input.insert_str(s.replace(['\n', '\r'], " "));
                 }
             }
-            Event::Mouse(m) if self.mode == Write => match m.kind {
-                MouseEventKind::ScrollUp => self.scroll += 3,
-                MouseEventKind::ScrollDown => self.scroll = self.scroll.saturating_sub(3),
-                _ => {}
-            },
             _ => {}
         }
         Ok(())
@@ -1388,7 +1386,6 @@ impl Drop for Restore {
             terminal::EndSynchronizedUpdate,
             event::PopKeyboardEnhancementFlags,
             event::DisableBracketedPaste,
-            event::DisableMouseCapture,
             terminal::LeaveAlternateScreen,
             crossterm::cursor::Show
         );
@@ -1429,7 +1426,7 @@ fn interactive(app: &mut App) -> Result<()> {
         io::stdout(),
         terminal::EnterAlternateScreen,
         event::EnableBracketedPaste,
-        event::EnableMouseCapture,
+        // Leave mouse reporting off so the terminal owns drag selection and copy.
         event::PushKeyboardEnhancementFlags(
             event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         )

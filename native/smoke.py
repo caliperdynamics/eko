@@ -89,6 +89,12 @@ def cli(*args):
 def test(root):
     os.environ['HOME'] = str(root)
     os.environ['EKO_CONFIG_PATH'] = str(root/'config.json')
+    # Keep test journal data off the system clipboard.
+    helper = root / ("pbcopy" if sys.platform == "darwin" else "wl-copy")
+    helper.write_text('#!/bin/sh\ncat > "$HOME/clipboard"\n')
+    helper.chmod(0o755)
+    os.environ["PATH"] = str(root) + os.pathsep + os.environ["PATH"]
+    clipboard = root / "clipboard"
     today = datetime.date.today()
     folder = root/'Journal'/'eko'
     path = folder/f"{today}.jsonl"
@@ -98,6 +104,8 @@ def test(root):
         return [v for v in records() if v["type"]=="entry"]
     a = Terminal()
     # Reveal Hello, advance to how it works, then finish the slide.
+    # Mouse reporting would steal the terminal's native drag selection.
+    assert not re.search(r"\x1b\[\?(?:1000|1002|1003)h", a.last)
     assert "Skip" in a.last, a.last[-600:]
     a.send('\r\r')
     files = a.send('\r')
@@ -116,6 +124,17 @@ def test(root):
     assert entries()[0]["tags"] == ["one"], a.last[-500:]
     a.send("\x1b[200~こんにちは\nsecond line\x1b[201~\r")
     assert entries()[1]['text']=="こんにちは\nsecond line",entries()
+    original = path.read_bytes()
+    # Copy a multiline entry and another row without changing the draft or branch.
+    a.send("draft")
+    a.send("\x14c", 0.3)
+    assert clipboard.read_text() == entries()[1]["text"], a.last[-500:]
+    a.send("\x1b[Ac", 0.3)
+    assert clipboard.read_text() == entries()[0]["text"]
+    assert path.read_bytes() == original
+    a.send("\x1b")
+    assert "draft" in visible(a.last), a.last[-500:]
+    a.send("\x03")
     other = root/"unrelated"
     other.mkdir()
     reopened = Terminal(cwd=other)
@@ -184,6 +203,9 @@ def test(root):
     old.write_text(original)
     a=Terminal("--dev")
     a.send("/prev\rmust not save\r")
+    a.send("\x14c")
+    assert clipboard.read_text() == entry["text"]
+    a.send("\x1b")
     assert old.read_text()==original
     a.send("/today\rdraft\x12",0.5)
     a.send(" restored\r")
