@@ -138,4 +138,4 @@ See the [native guide](native/README.md) for isolated test journals, development
 
 Built with [Rust](https://www.rust-lang.org/) and [Ratatui](https://ratatui.rs/). [Pi](https://github.com/earendil-works/pi) inspired the tree navigation and JSONL model.
 
-Made by [Caliper Dynamics](https://caliperdynamics.com/).
+Made by [Caliper Dynamics](https://caliperdynamics.com/) · [Buy me a coffee](https://buymeacoffee.com/caliperdynamics)
