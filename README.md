@@ -2,6 +2,8 @@
 
 **A changelog for your mind.**
 
+<a href="https://buymeacoffee.com/caliperdynamics"><img src="assets/buy-me-a-coffee.png" width="160" alt="Buy me a coffee"></a>
+
 Eko is a journal for your terminal. Type a thought and press **Enter**. Eko adds the current timestamp and saves it in a JSONL file on your computer. Each day gets a new journal.
 
 ```text
@@ -138,4 +140,4 @@ See the [native guide](native/README.md) for isolated test journals, development
 
 Built with [Rust](https://www.rust-lang.org/) and [Ratatui](https://ratatui.rs/). [Pi](https://github.com/earendil-works/pi) inspired the tree navigation and JSONL model.
 
-Made by [Caliper Dynamics](https://caliperdynamics.com/) · [Buy me a coffee](https://buymeacoffee.com/caliperdynamics)
+Made by [Caliper Dynamics](https://caliperdynamics.com/).
