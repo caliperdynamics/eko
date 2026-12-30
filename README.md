@@ -1,8 +1,8 @@
 # <img src="assets/eko-logo.png" width="40" height="40" align="middle" alt=""> EKO
 
-**A changelog for your mind.**
+<a href="https://buymeacoffee.com/caliperdynamics"><img src="assets/buy-me-a-coffee.png" align="right" width="140" alt="Buy me a coffee"></a>
 
-<a href="https://buymeacoffee.com/caliperdynamics"><img src="assets/buy-me-a-coffee.png" width="160" alt="Buy me a coffee"></a>
+**A changelog for your mind.**
 
 Eko is a journal for your terminal. Type a thought and press **Enter**. Eko adds the current timestamp and saves it in a JSONL file on your computer. Each day gets a new journal.
 
