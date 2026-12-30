@@ -2,6 +2,7 @@
   "name": "eko",
   "version": "0.1.0",
   "description": "Minimalist Pi-style terminal journal backed by append-only daily JSONL trees",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "eko": "./dist/index.js"

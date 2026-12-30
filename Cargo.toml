@@ -1,6 +1,7 @@
 [package]
 name = "eko"
 version = "0.2.1"
+license = "MIT"
 edition = "2024"
 rust-version = "1.89"
 
