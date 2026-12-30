@@ -30,7 +30,9 @@ Enter saves a thought. Shift+Enter inserts a newline in terminals that send a di
 
 ## First launch
 
-Eko introduces itself, offers a practice line, then shows how that line looks with a timestamp. Enter advances the dialogue. Esc skips to folder selection. Practice text stays in memory and is cleared when the walkthrough ends. To replay it with an existing journal, start `eko --dev` and type `/tutorial` at an empty prompt.
+Press Enter to reveal the rest of a message, then Enter to continue. Eko explains the daily JSONL file and shows a sample stamped entry. Accept the suggested folder, paste a path or press Tab to browse. Esc skips the dialogue. If you still need a folder, Eko will ask for one.
+
+To replay the tutorial, start `eko --dev` and type `/tutorial` at an empty prompt. Replay shows your current folder and leaves it unchanged. Normal sessions include `/help` and command suggestions. Tutorial replay is available only in dev mode.
 
 ## Recovery
 
@@ -95,3 +97,9 @@ The Unix terminal test uses temporary configuration and journal folders. If dist
 Use a new version in Cargo.toml and Cargo.lock for each release. After verification, push a matching tag such as `v0.1.0` on the tested commit. The native release workflow builds and tests macOS and Linux on ARM64 and x86_64, checks the tag against the binary version, and publishes all four executables with SHA256SUMS. A manual workflow run on a branch tests the build without publishing. If a tag push produces no run, updating `.github/release-tag` on main requests a build of that existing tag. The workflow checks that the tagged commit belongs to main and never moves a tag.
 
 Keep the website copy at `caliper_web/static/eko/install.sh` identical to the root installer. Check both latest and pinned installs in temporary directories before deploying installer changes.
+
+### Verify the public installer
+
+Once the repository and release are public, run the **Check public installer** workflow from GitHub Actions. It tests anonymous downloads on Apple Silicon, Intel Macs, and Linux ARM64 and x86_64. Each runner checks that the website serves the repository's installer, installs into a temporary home, runs the binary, and reinstalls the same version by tag. A private release will fail this check.
+
+To run the same check on one machine, use `sh native/check-public-install.sh` from the repository root.

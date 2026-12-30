@@ -5,7 +5,7 @@ use crate::{
 use ratatui::style::Styled;
 use ratatui::{
     prelude::*,
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
@@ -208,36 +208,34 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
             f.render_widget(Paragraph::new("No entries on this branch. Press /tree to inspect branches or /today to return.").fg(MUTE).wrap(Wrap{trim:true}),Rect::new(x,top,width,available as u16));
             return;
         }
-        let mut rows = if available >= 7 && width >= 12 {
-            logo(7)
-        } else {
-            vec!["EKO".fg(PAPER).bold().into()]
-        };
-        let meta = format!("v{} · {}", env!("CARGO_PKG_VERSION"), day_label(&day.date));
-        let path = crate::folder::display(&a.dir);
+        // Keep the writing cue visible even when the editor leaves just one row.
         let limit = width as usize;
-        if available >= 5 {
-            rows.push(Line::default())
-        }
-        if meta.width() + 3 + path.width() <= limit {
-            rows.push(format!("{meta} · {path}").fg(MUTE).into());
-        } else {
-            if meta.width() <= limit && available > rows.len() + 3 {
-                rows.push(meta.fg(MUTE).into());
+        let version = concat!(" v", env!("CARGO_PKG_VERSION"));
+        let mut rows = if available >= 5 && limit >= 12 + version.width() {
+            let mut mark = logo(7);
+            // Center the whole lockup without shifting the outer pixel rows.
+            mark[0].push_span(" ".repeat(version.width()));
+            mark[1].push_span(version.fg(MUTE));
+            mark[2].push_span(" ".repeat(version.width()));
+            mark
+        } else if available >= 2 {
+            let mut name = Line::from("EKO".fg(PAPER).bold());
+            if name.width() + version.width() <= limit {
+                name.push_span(version.fg(MUTE));
             }
-            rows.push(fit_path(&path, limit).fg(MUTE).into());
-        }
-        if available >= 5 {
-            rows.push(Line::default())
-        }
-        let hint = match limit {
-            34.. => "Write below and press Enter to log.",
-            18.. => "Press Enter to log",
-            _ => "Enter to log",
+            vec![name]
+        } else {
+            vec![]
         };
-        if hint.width() <= limit {
-            rows.push(hint.fg(BAR).into());
+        if available > rows.len() + 1 {
+            rows.push(Line::default());
         }
+        let hint = ["Type and press Enter.", "Enter to save", "Enter saves"]
+            .into_iter()
+            .find(|text| text.width() <= limit)
+            .unwrap_or("Enter");
+        rows.push(hint.fg(LINK).into());
+
         let y = top as usize + available.saturating_sub(rows.len()) / 2;
         for (i, l) in rows.into_iter().enumerate() {
             if i + y < bottom as usize {
@@ -426,6 +424,16 @@ fn wrap_long_and_wide_words() {
     assert_eq!(cursor, (1, 4));
 }
 
+fn time_title() -> Span<'static> {
+    format!(" {} ", &stamp()[11..16]).fg(PAPER).bold()
+}
+
+fn prompt_box(border: Color, title: Span<'static>) -> Block<'static> {
+    Block::bordered()
+        .border_style(Style::new().fg(border))
+        .title(Line::from(vec!["─".fg(border), title]))
+}
+
 fn editor(f: &mut Frame, a: &App) -> u16 {
     let Rect {
         width: w,
@@ -458,12 +466,10 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
         }
         .set_style(inverse())
     } else {
-        format!(" {} ", &stamp()[11..16]).fg(PAPER).bold()
+        time_title()
     };
     f.render_widget(
-        Block::bordered()
-            .border_style(Style::new().fg(border))
-            .title(Line::from(vec!["─".fg(border), title])),
+        prompt_box(border, title),
         Rect::new(1, top, w - 2, visible + 4),
     );
     let skip = (cursor.0 + 1).saturating_sub(visible as usize);
@@ -507,7 +513,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
         "Shift+Enter: newline | /help: commands | /quit: quit".into()
     };
     let path = format!("{} ", crate::folder::display(&a.dir));
-    if hint.width() + path.width() + 4 < w as usize {
+    if !a.day.leaf.is_null() && hint.width() + path.width() + 4 < w as usize {
         line(f, 0, h - 1, w, Line::from(path.fg(MUTE)).right_aligned())
     }
     line(
@@ -527,7 +533,7 @@ pub fn draw(f: &mut Frame, a: &mut App) {
     if area.width < 16 || area.height < 9 {
         return;
     }
-    if !a.day.date.is_empty() {
+    if !a.day.date.is_empty() && !matches!(a.mode, Tutorial(_)) {
         let top = editor(f, a);
         feed(f, a, top)
     }
@@ -547,6 +553,18 @@ pub fn draw(f: &mut Frame, a: &mut App) {
         }
     }
 }
+#[test]
+fn help_keeps_replay_dev_only() {
+    for dev in [false, true] {
+        let help = help_rows(dev, 80);
+        assert!(help.iter().any(|row| row.to_string().contains("/help")));
+        assert_eq!(
+            help.iter().any(|row| row.to_string().contains("/tutorial")),
+            dev
+        );
+    }
+}
+
 fn help_rows(dev: bool, width: u16) -> Vec<Row> {
     let mut rows = vec![
         Line::from(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -562,6 +580,7 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("/help", "Show this menu"),
         ("/tree", "Branches, edit, label, delete (Ctrl+T)"),
         ("/open", "Open a journal by date (Ctrl+O)"),
+        ("/lists", "Browse hashtags or open /lists:todo"),
         ("/prev", "Linked previous journal, or the prior day"),
         ("/next", "Next newer journal"),
         ("/today", "Return to today"),
@@ -582,6 +601,56 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
     rows.push(Line::default());
     rows.push(Line::from("Past days are read-only. /today writes again.").fg(MUTE));
     rows
+}
+
+fn branch_marker(active: bool, leaf: bool) -> Span<'static> {
+    let mark = if leaf {
+        "●"
+    } else if active {
+        "•"
+    } else {
+        "◦"
+    };
+    mark.fg(if active { PAPER } else { MUTE })
+}
+
+// Hide only the current membership tag. Keep the editable text intact.
+fn list_body(text: &str, tag: &str) -> String {
+    static TAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[\s(])#([a-zA-Z0-9][a-zA-Z0-9/_-]*)").unwrap()
+    });
+    let mut out = String::new();
+    let mut start = 0;
+    for matched in TAG.captures_iter(text) {
+        let name = matched.get(1).unwrap();
+        if !name.as_str().eq_ignore_ascii_case(tag) {
+            continue;
+        }
+        let mut before = &text[start..name.start() - 1];
+        start = name.end();
+        if before.ends_with('(') && text[start..].starts_with(')') {
+            before = &before[..before.len() - 1];
+            start += 1;
+        }
+        out.push_str(before.trim_end_matches([' ', '\t']));
+    }
+    out.push_str(&text[start..]);
+    let body = out.trim();
+    if body.is_empty() {
+        "(no text)".into()
+    } else {
+        body.into()
+    }
+}
+
+#[test]
+fn list_body_hides_only_the_current_tag() {
+    assert_eq!(list_body("#ToDo read #book #todo", "todo"), "read #book");
+    assert_eq!(
+        list_body("read (#todo) today #todo/work https://x/#todo", "todo"),
+        "read today #todo/work https://x/#todo"
+    );
+    assert_eq!(list_body("#todo", "todo"), "(no text)");
 }
 
 fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
@@ -606,6 +675,40 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
             numbers.push(i + 1);
         }
         return (rows, a.browser.cursor, numbers);
+    }
+    if a.mode == Lists {
+        for tag in a.list_names() {
+            let count = a.lists.groups[tag].active.len().to_string();
+            let space = (width as usize).saturating_sub(count.len() + 1);
+            let mut name = format!("#{tag}");
+            if name.len() > space {
+                name.truncate(space.saturating_sub(1));
+                name.push('…');
+            }
+            let gap = width as usize - name.width() - count.len();
+            rows.push(Line::from(vec![
+                name.fg(BODY),
+                " ".repeat(gap).into(),
+                count.fg(MUTE),
+            ]));
+            numbers.push(rows.len());
+        }
+        return (rows, a.selected, numbers);
+    }
+    if a.mode == TagList {
+        for (index, item) in a.lists.items().iter().enumerate() {
+            if index == a.selected {
+                selected = rows.len();
+            }
+            let text = list_body(&item.text, &a.lists.tag);
+            for (line, mut row) in prose(&text, width as usize - 2).into_iter().enumerate() {
+                let prefix = if line == 0 { "• " } else { "  " };
+                row.spans.insert(0, prefix.fg(PAPER));
+                rows.push(row);
+                numbers.push(index + 1);
+            }
+        }
+        return (rows, selected, numbers);
     }
     if a.mode == Trash {
         for (i, item) in a.trash.iter().enumerate() {
@@ -657,18 +760,11 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
             selected = rows.len()
         }
         let on = active.contains(&i);
-        let mark = if e["id"] == a.day.leaf {
-            "●"
-        } else if on {
-            "•"
-        } else {
-            "◦"
-        };
         let text = strval(&e["text"]);
         let snippet = text.lines().next().unwrap_or("").trim();
         let mut row = Line::from(vec![
             prefix.fg(MUTE),
-            mark.fg(if on { PAPER } else { MUTE }),
+            branch_marker(on, e["id"] == a.day.leaf),
             format!(" [{}] ", &strval(&e["ts"])[11..16]).fg(MUTE),
             snippet.to_owned().fg(if on { BODY } else { MUTE }),
         ]);
@@ -687,15 +783,43 @@ fn list_rows(a: &App, width: u16) -> (Vec<Row>, usize, Vec<usize>) {
     (rows, selected, numbers)
 }
 
-fn dialogue(f: &mut Frame, a: &App, step: u8) {
+fn tutorial_prompt(f: &mut Frame, a: &App, area: Rect) {
+    // Use the journal's text layout and terminal cursor. TextArea's default
+    // widget underlines the current line, including the unused columns.
+    let boxed = area.height >= 3;
+    let inset = if boxed { 3 } else { 0 };
+    let inner = area.width - 2 * inset - 2;
+    let (rows, (cy, cx)) = editor_rows(a.input.lines(), a.input.cursor(), inner as usize);
+    let padding = if area.height >= 5 {
+        2
+    } else if boxed {
+        1
+    } else {
+        0
+    };
+    let visible = (area.height - 2 * padding) as usize;
+    let skip = (cy + 1).saturating_sub(visible);
+    if boxed {
+        f.render_widget(prompt_box(BAR, " Folder ".fg(PAPER).bold()), area);
+    }
+    let x = area.x + inset;
+    let y = area.y + padding;
+    line(f, x, y, 1, ">".fg(PAPER).bold());
+    for (i, row) in rows.into_iter().skip(skip).take(visible).enumerate() {
+        line(f, x + 2, y + i as u16, inner, row.fg(BODY));
+    }
+    f.set_cursor_position((x + 2 + cx as u16, y + (cy - skip) as u16));
+}
+
+fn dialogue(f: &mut Frame, a: &mut App, page: crate::tutorial::Page) {
+    use crate::tutorial::Page::*;
     let screen = f.area();
-    let w = screen.width.min(54);
+    let w = screen.width.min(56);
     let pad = if w < 34 { 1 } else { 3 };
     let width = w - 2 * pad;
-    let tiny = width < 28;
-    // Reserve two extra lines for wrapping in narrower windows.
-    let body_rows = if width >= 42 { 4 } else { 6 };
-    let h = screen.height.min(body_rows + 8);
+    let replay = !a.dir.as_os_str().is_empty();
+    let typing = page == Folder && !replay;
+    let h = screen.height.min(if typing { 19 } else { 16 });
     let x = (screen.width - w) / 2;
     let y = (screen.height - h) / 2;
     let tx = x + pad;
@@ -710,64 +834,129 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
         rect,
     );
 
-    let full_mark = h >= body_rows + 6;
-    let header = if full_mark { y + 2 } else { y };
-    if full_mark {
-        for (i, row) in logo(a.speech_frame).into_iter().enumerate() {
+    let start = if h >= 12 {
+        let frame = if a.speech.speaking() {
+            ((a.speech.revealed / 4) % 8) as u8
+        } else {
+            7
+        };
+        for (i, row) in logo(frame).into_iter().enumerate() {
             line(f, tx, y + 1 + i as u16, width, row);
         }
+        y + 5
     } else {
-        line(f, tx, header, 5, " EKO ".fg(PAPER).bold());
-    }
-    if width >= 21 {
-        let progress = ["◆ ◇ ◇", "◇ ◆ ◇", "◇ ◇ ◆"][step as usize];
-        line(f, tx + width - 5, header, 5, progress.fg(LINK));
-    }
-    let message = match (step, tiny) {
-        (0, false) => {
-            "Hi, I'm Eko. Let's log a moment.\n\nType a thought and press Enter.\nI'll add the time."
-        }
-        (1, false) => "What are you doing right now?\nThis is practice. I won't save it.",
-        (_, false) => {
-            "I'll save each day in its own file.\nUse / for commands or /open for past days."
-        }
-        (0, true) => "I'm Eko. Write a thought. Press Enter. I'll add the time.",
-        (1, true) => "Try a line. I won't save it.",
-        (_, true) => "/ for commands\n/open for past days",
-    };
-    let start = if full_mark {
-        (y + 5).min(footer - body_rows)
-    } else {
+        line(f, tx, y, 5, " EKO ".fg(PAPER).bold());
         y + 1
     };
-    let end = (start + body_rows).min(footer) - u16::from(step == 1);
-    let mut body = Rect::new(tx, start, width, end - start);
-    if step == 2 {
-        line(f, tx, body.y, width, a.practice.clone().fg(PAPER));
-        let gap = if body.height >= 4 { 2 } else { 1 };
-        body.y += gap;
-        body.height -= gap;
+    a.compact_dialogue = width < 44 || footer - start < 7;
+    let script = page.message(replay, a.compact_dialogue);
+    let message: String = script.chars().take(a.speech.revealed).collect();
+    let mut body = Rect::new(tx, start, width, footer - start);
+    if page == Preview {
+        let (time, text) = (crate::tutorial::SAMPLE_TIME, crate::tutorial::SAMPLE_TEXT);
+        // Keep the sample in place while Eko's line types out above it.
+        let lead = 2;
+        let roomy = body.height >= lead + 6;
+        let pad = u16::from(roomy);
+        let inset = if width >= 24 { 3 } else { 2 };
+        let inner = width - inset - 1;
+        let mut lines = prose(text, inner as usize);
+        let cap = (body.height - lead - 3 - 2 * pad).clamp(1, 3) as usize;
+        if lines.len() > cap {
+            lines.truncate(cap);
+            let last = lines.last_mut().unwrap();
+            let mut short = String::new();
+            for g in last.to_string().graphemes(true) {
+                if short.width() + g.width() >= inner as usize {
+                    break;
+                }
+                short.push_str(g);
+            }
+            *last = Line::from(format!("{short}…"));
+        }
+        let top = start + lead + 1;
+        let height = 1 + lines.len() as u16 + 2 * pad;
+        let panel = Rect::new(tx, top, width, height);
+        f.render_widget(
+            Block::new()
+                .bg(FIELD)
+                .borders(Borders::LEFT)
+                .border_style(Style::new().fg(BAR)),
+            panel,
+        );
+        line(f, tx + inset, top + pad, inner, time.to_owned().fg(MUTE));
+        for (i, row) in lines.into_iter().enumerate() {
+            line(f, tx + inset, top + pad + 1 + i as u16, inner, row);
+        }
+        let note = if width >= 32 {
+            "Sample entry. This isn't saved."
+        } else {
+            "Sample."
+        };
+        if top + height < footer {
+            line(f, tx, top + height, width, note.fg(MUTE));
+        }
+        body.height = lead;
+    }
+    if typing {
+        // Reserve three lines for the question and one for the input hint.
+        let space = body.height.saturating_sub(4);
+        let height = match space {
+            0..=2 => 1,
+            3..=4 => 3,
+            _ => 5,
+        };
+        let note_y = footer - 1 - u16::from(space >= 7);
+        let area = Rect::new(tx, note_y - height, width, height);
+        body.height = area.y - start;
+        tutorial_prompt(f, a, area);
+        line(f, tx, note_y, width, "Tab to browse".fg(MUTE));
+    } else if page == Folder {
+        let path = crate::folder::display(&a.dir);
+        let room = footer.saturating_sub(start);
+        if room >= 4 {
+            let height = if room >= 8 { 5 } else { 3 };
+            let top = footer - height;
+            let area = Rect::new(tx, top, width, height);
+            f.render_widget(prompt_box(BAR, " Folder ".fg(PAPER).bold()), area);
+            let inner = width.saturating_sub(4) as usize;
+            line(
+                f,
+                tx + 2,
+                top + height / 2,
+                width.saturating_sub(4),
+                fit_path(&path, inner).fg(LINK),
+            );
+            body.height = top.saturating_sub(start);
+        } else {
+            body.height -= 2;
+            line(
+                f,
+                tx,
+                footer - 2,
+                width,
+                fit_path(&path, width as usize).fg(LINK),
+            );
+        }
     }
     f.render_widget(
         Paragraph::new(message).fg(BODY).wrap(Wrap { trim: true }),
         body,
     );
-    if step == 1 {
-        line(f, tx, end, 2, "> ".fg(PAPER));
-        f.render_widget(&a.input, Rect::new(tx + 2, end, width - 2, 1));
-    }
-    let next = match step {
-        0 => "Next",
-        1 => "Try it",
-        _ if a.dir.as_os_str().is_empty() => "Choose folder",
-        _ => "Write",
+
+    let hint = if width < 28 { "Esc" } else { "Esc  Skip" };
+    let action = match page {
+        _ if width < 28 || a.speech.speaking() => "Enter",
+        Preview | DailyFile => "Enter  Next",
+        Folder if !replay => "Enter  Confirm",
+        Goodbye => "Enter  Write",
+        _ => "Enter",
     };
-    let action = if tiny {
-        "Enter ▸".to_owned()
+    let arrow = if a.speech.speaking() || !a.speech.arrow {
+        " "
     } else {
-        format!("Enter  {next} ▸")
+        "▸"
     };
-    let hint = if width < 33 { "Esc" } else { "Esc  Skip" };
     if a.notice.is_empty() {
         line(f, tx, footer, width, hint.fg(MUTE));
         line(
@@ -775,19 +964,22 @@ fn dialogue(f: &mut Frame, a: &App, step: u8) {
             tx,
             footer,
             width,
-            Line::from(action).fg(PAPER).right_aligned(),
+            Line::from(format!("{action} {arrow}").fg(PAPER)).right_aligned(),
         );
     } else {
         line(f, tx, footer, width, a.notice.clone().fg(PAPER));
     }
 }
 
-fn overlay(f: &mut Frame, a: &App) {
+fn overlay(f: &mut Frame, a: &mut App) {
     let screen = f.area();
     let w = screen.width.min(102);
-    let listing = matches!(a.mode, Tree | Archive | Filter | Trash | Browse);
-    let filtered =
-        matches!(a.mode, Archive | Filter | Browse) || a.mode == Tree && !a.filter.is_empty();
+    let listing = matches!(
+        a.mode,
+        Tree | Archive | Filter | Trash | Browse | Lists | TagList
+    );
+    let filtered = matches!(a.mode, Archive | Lists | Filter | Browse)
+        || a.mode == Tree && !a.filter.is_empty();
     let (rows, selected, numbers) = if listing {
         list_rows(a, w - 4)
     } else {
@@ -803,6 +995,8 @@ fn overlay(f: &mut Frame, a: &App) {
         Dir | Label | Delete => 10,
         Review => 15,
         Purge => 12,
+        ListEdit => 15,
+        ListRemove | ListInfo => 10,
         Help => {
             if a.dev {
                 26
@@ -842,6 +1036,13 @@ fn overlay(f: &mut Frame, a: &App) {
             "TRASH  ·  30 DAYS",
             "↑/↓ select | Enter restore | d delete permanently | Esc close",
         ),
+        Lists => ("LISTS", "↑/↓ select | Enter open | Esc close"),
+        TagList if a.lists.removed => ("", "Enter restore | i info | Esc back"),
+        TagList if w < 50 => ("", "i info  e edit  d remove  t trash"),
+        TagList => ("", "i info | e edit | d remove | t trash | Esc back"),
+        ListEdit => ("", "Enter save | Shift+Enter newline | Esc cancel"),
+        ListRemove => ("", "Enter remove | Esc cancel"),
+        ListInfo => ("", "Esc back"),
         Archive => ("ARCHIVE", "↑/↓ select | Enter open day | Esc cancel"),
         Help => ("HELP", "Esc close"),
         Filter => ("TREE", "Type to filter | Enter browse | Esc clear"),
@@ -861,6 +1062,17 @@ fn overlay(f: &mut Frame, a: &App) {
                 if n == 1 { "branch" } else { "branches" }
             )
         }
+        ListEdit => format!("EDIT ITEM  ·  #{}", a.lists.tag),
+        ListRemove => format!("REMOVE FROM #{}?", a.lists.tag),
+        TagList if a.lists.removed => {
+            format!(
+                "LIST TRASH  ·  #{} ({})",
+                a.lists.tag,
+                a.lists.items().len()
+            )
+        }
+        TagList => format!("#{} ({})", a.lists.tag, a.lists.items().len()),
+        ListInfo => format!("ITEM INFO  ·  #{}", a.lists.tag),
         Archive => format!(
             "ARCHIVE ({} {})",
             a.archive.len(),
@@ -876,18 +1088,18 @@ fn overlay(f: &mut Frame, a: &App) {
     let mut footer = help.to_string();
     let mut status = None;
     let mut area = Rect::new(x + 2, y + 3, w - 4, h - 6);
-    if listing || a.mode == Help {
+    if listing || matches!(a.mode, Help | ListInfo) {
         area.y -= 1;
         area.height += 1
     }
     let prompt = match a.mode {
         Dir => "to> ",
         Label => "label> ",
-        Archive | Filter => "filter> ",
+        Archive | Lists | Filter => "filter> ",
         _ => "",
     };
     if !prompt.is_empty() {
-        let pos = if matches!(a.mode, Archive | Filter) {
+        let pos = if matches!(a.mode, Archive | Lists | Filter) {
             area.y
         } else {
             y + h - 4
@@ -1023,6 +1235,36 @@ fn overlay(f: &mut Frame, a: &App) {
             strval(&a.target["text"])
         ),
         Label => strval(&a.target["text"]).into(),
+        ListInfo => {
+            let item = &a.lists.items()[a.selected];
+            if area.width < 16 {
+                format!("{}\n{}", item.date(), item.time)
+            } else {
+                format!("Date  {}\nTime  {}", item.date(), item.time)
+            }
+        }
+        ListRemove => format!(
+            "The journal entry stays unchanged.\n{}",
+            list_body(&a.lists.items()[a.selected].text, &a.lists.tag)
+        ),
+        ListEdit => {
+            let (rows, cursor) = editor_rows(
+                a.list_editor.lines(),
+                a.list_editor.cursor(),
+                area.width as usize - 1,
+            );
+            let skip = (cursor.0 + 1).saturating_sub(area.height as usize);
+            for (i, row) in rows
+                .into_iter()
+                .skip(skip)
+                .take(area.height as usize)
+                .enumerate()
+            {
+                line(f, area.x, area.y + i as u16, area.width, row.fg(BODY));
+            }
+            f.set_cursor_position((area.x + cursor.1 as u16, area.y + (cursor.0 - skip) as u16));
+            String::new()
+        }
         Help => {
             let lines = help_rows(a.dev, area.width);
             let offset = a
@@ -1043,8 +1285,19 @@ fn overlay(f: &mut Frame, a: &App) {
             if split {
                 size -= 1
             }
+            // Center the whole selected entry, or show its start if taller than the popup.
+            let above = if a.mode == TagList {
+                let height = numbers
+                    .iter()
+                    .skip(selected)
+                    .take_while(|&&n| n == a.selected + 1)
+                    .count();
+                size.saturating_sub(height) / 2
+            } else {
+                size / 2
+            };
             let start = selected
-                .saturating_sub(size / 2)
+                .saturating_sub(above)
                 .min(rows.len().saturating_sub(size));
             if rows.len() > size && size > 0 {
                 let info = format!(
@@ -1064,7 +1317,7 @@ fn overlay(f: &mut Frame, a: &App) {
             }
             for (i, mut row) in rows.into_iter().enumerate().skip(start).take(size) {
                 let pos = Rect::new(area.x, area.y + (i - start) as u16, area.width, 1);
-                if i == selected {
+                if i == selected || (a.mode == TagList && numbers[i] == a.selected + 1) {
                     for span in &mut row.spans {
                         span.style = inverse()
                     }
@@ -1076,6 +1329,15 @@ fn overlay(f: &mut Frame, a: &App) {
             if numbers.is_empty() {
                 match a.mode {
                     Trash => "No deleted entries in the last 30 days.",
+                    Lists if a.lists.groups.is_empty() => {
+                        "Write an entry with #todo to start a list."
+                    }
+                    Lists => "No matching hashtags.",
+                    TagList if a.lists.removed => "List trash is empty.",
+                    TagList if a.lists.groups.contains_key(&a.lists.tag) => {
+                        "Press t to open list trash."
+                    }
+                    TagList => "No entries with this hashtag.",
                     Archive => "No matching journals found.",
                     _ if a.day.entries.is_empty() => "No entries in this journal yet.",
                     _ => "No entries match your filter.",

@@ -22,11 +22,14 @@ def visible(output):
     return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', output)
 
 class Terminal:
-    def __init__(self, *args):
+    def __init__(self, *args, cwd=None):
         self.pid, self.fd = pty.fork()
         if not self.pid:
             fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 116, 0, 0))
-            os.execv(binary, [binary, *args])
+            executable = os.path.abspath(binary)
+            if cwd is not None:
+                os.chdir(cwd)
+            os.execv(executable, [binary, *args])
         # A second PTY must not keep the first terminal's master open.
         os.set_inheritable(self.fd, False)
         if not self.read(0.7):
@@ -94,12 +97,15 @@ def test(root):
     def entries():
         return [v for v in records() if v["type"]=="entry"]
     a = Terminal()
-    assert "I'm Eko" in a.last, a.last[-600:]
-    assert "practice" in a.send('\r')
-    a.send("first practice")
-    preview=a.send('\r')
-    assert '/open' in preview and 'first practice' in preview, preview[-700:]
+    # Reveal Hello, advance to how it works, then finish the slide.
+    assert "Skip" in a.last, a.last[-600:]
     a.send('\r\r')
+    files = a.send('\r')
+    assert 'JSONL' in visible(files) and 'Folder' not in visible(files)
+    preview = a.send('\r')
+    assert 'Walked' in visible(preview), preview[-700:]
+    a.send('\r')
+    a.send('\r\r\r\r\r')
     assert path.exists() and not entries(), a.last[-600:]
     assert cli("dir").strip()==str(folder)
     for slash in ["/", "\x1b[200~/\x1b[201~", "  /", "\u200b/"]:
@@ -110,6 +116,37 @@ def test(root):
     assert entries()[0]["tags"] == ["one"], a.last[-500:]
     a.send("\x1b[200~こんにちは\nsecond line\x1b[201~\r")
     assert entries()[1]['text']=="こんにちは\nsecond line",entries()
+    other = root/"unrelated"
+    other.mkdir()
+    reopened = Terminal(cwd=other)
+    assert "hello" in visible(reopened.last) and "second" in visible(reopened.last), reopened.last[-600:]
+    reopened.quit()
+    assert not list(other.iterdir())
+    original = path.read_bytes()
+    assert "#one (1)" in visible(a.send("/lists:one\r"))
+    assert "EDIT ITEM" in visible(a.send("e"))
+    a.send(" updated\r")
+    lists = folder/"lists.jsonl"
+    assert json.loads(lists.read_text())["text"].endswith(" updated")
+    info = visible(a.send("i")).replace(" ", "")
+    assert "ITEMINFO" in info and entries()[0]["ts"][11:16] in info, info
+    a.send("\x1b")
+    a.send("d\r")
+    assert json.loads(lists.read_text())["removed"]
+    assert "LISTTRASH" in visible(a.send("t")).replace(" ", "")
+    a.send("\r")
+    assert not json.loads(lists.read_text())["removed"]
+    a.send("\x1b")
+    assert path.read_bytes() == original
+    a.send("\x1b")
+    assert "LISTS" in visible(a.send("/lists\r"))
+    assert "#one (1)" in visible(a.send("one\r"))
+    a.send("\r")
+    assert "ITEMINFO" in visible(a.send("i")).replace(" ", "")
+    a.send("\x1b")
+    a.send("\x1b")
+    a.send("\x1b")
+    assert len(entries()) == 2
     a.send("\x14e revised\r")
     assert entries()[1]["history"][0]["text"].endswith("line"),entries()
     a.send("\x14llabel\r")
@@ -129,6 +166,12 @@ def test(root):
     a.send("\x14d\r")
     a.send("\x1b")
     assert len(entries())==2
+    for command, title in [("/tree", "TREE"), ("/trash", "TRASH")]:
+        assert title in visible(a.send(command + "\r"))
+        closed = a.send("\x1b")
+        frames = re.findall(r'\x1b\[\?2026h(.*?)\x1b\[\?2026l', closed, re.S)
+        # At 116x36 both populated lists span rows 16 through 21.
+        assert any("\x1b[16;" in frame and "\x1b[21;" in frame for frame in frames), closed[-500:]
     a.quit()
     print("Passed onboarding, multiline, revision, branch, label, read, delete")
     prev = str(today-datetime.timedelta(days=1))
@@ -274,11 +317,12 @@ def test(root):
     dest.mkdir()
     (dest/path.name).write_text("collision")
     collision=subprocess.run([binary,"dir","set",dest],capture_output=True)
-    assert collision.returncode and old.exists() and path.exists()
+    assert collision.returncode and old.exists() and path.exists() and not (dest/"lists.jsonl").exists()
     (dest/path.name).unlink()
     (folder/"other.txt").write_text("keep")
     cli("dir","set",dest)
     assert (dest/path.name).exists() and not path.exists() and (folder/"other.txt").exists()
+    assert (dest/"lists.jsonl").read_bytes() == lists.read_bytes()
     print("Passed directory collision and migration")
 
 with tempfile.TemporaryDirectory() as tmp:

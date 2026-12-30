@@ -13,6 +13,8 @@ Usage:
 
 In-TUI commands:
   /tree    Navigate branches; on today, edit, label, or delete (Ctrl+T)
+  /lists   Browse hashtag lists across days or open /lists:todo directly
+           i date and time, e edit item, d remove, t list trash
   /open    Open a journal by date (Ctrl+O)
   /recover Recover an unfinished edit or older draft
   /trash   Restore or permanently delete an entry

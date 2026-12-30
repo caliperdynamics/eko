@@ -1,4 +1,6 @@
+use crate::lists::Change;
 use crate::recovery::{Deleted, Draft, Shared};
+use crate::tutorial::{Page, Speech};
 use crate::{config::*, store::*, view};
 use anyhow::{Context, Result, ensure};
 use crossterm::{
@@ -7,7 +9,7 @@ use crossterm::{
         KeyCode::{Backspace, Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up},
         KeyEvent, KeyEventKind, KeyModifiers as M, MouseEventKind,
     },
-    execute, terminal,
+    execute, queue, terminal,
 };
 use eko_core::transfer::{Action, Plan};
 use ratatui::{Terminal, backend::CrosstermBackend};
@@ -24,12 +26,17 @@ use tui_textarea::TextArea;
 #[derive(PartialEq, Clone, Copy)]
 pub enum Mode {
     Write,
-    Tutorial(u8),
+    Tutorial(Page),
     Dir,
     Browse,
     Review,
     Help,
     Archive,
+    Lists,
+    TagList,
+    ListInfo,
+    ListEdit,
+    ListRemove,
     Trash,
     Purge,
     Tree,
@@ -39,12 +46,13 @@ pub enum Mode {
 }
 use Mode::*;
 pub type Command = (&'static str, &'static str);
-const COMMANDS: [Command; 12] = [
+const COMMANDS: [Command; 13] = [
     (
         "tree",
         "Navigate, branch, edit, or label entries in this day",
     ),
     ("open", "Open a journal by date"),
+    ("lists", "Browse hashtags or open /lists:todo"),
     ("prev", "Jump to the linked previous journal (or prior day)"),
     ("next", "Jump to the next newer journal"),
     ("today", "Return to today's journal"),
@@ -71,6 +79,8 @@ pub struct App {
     shared: V,
     pending: Option<fs::File>,
     retry_until: Option<Instant>,
+    pub lists: crate::lists::Lists,
+    pub list_editor: TextArea<'static>,
     pub trash: Vec<Deleted>,
     pub editor: TextArea<'static>,
     pub input: TextArea<'static>,
@@ -84,8 +94,9 @@ pub struct App {
     pub archive: Vec<(String, String)>,
     pub filter: String,
     pub notice: String,
-    pub practice: String,
-    pub speech_frame: u8,
+    pub speech: Speech,
+    pub compact_dialogue: bool,
+    guided_browser: bool,
     pub quit: bool,
     pub reload: bool,
     history: Vec<String>,
@@ -109,13 +120,15 @@ impl App {
             day: Day::default(),
             current: today(),
             dev,
-            mode: Tutorial(0),
+            mode: Tutorial(Page::Hello),
             carried: None,
             command_mode: false,
             recovery: Draft::default(),
             shared: V::Null,
             pending: None,
             retry_until: None,
+            lists: Default::default(),
+            list_editor: field(""),
             trash: vec![],
             editor: field(""),
             input: field(""),
@@ -129,8 +142,9 @@ impl App {
             archive: vec![],
             filter: String::new(),
             notice: String::new(),
-            practice: String::new(),
-            speech_frame: 0,
+            speech: Speech::default(),
+            compact_dialogue: false,
+            guided_browser: false,
             quit: false,
             reload: false,
             history: vec![],
@@ -448,6 +462,15 @@ impl App {
                     self.notice = "No unsent draft found".into()
                 }
             }
+            name if name == "lists" || name.starts_with("lists:") => {
+                let tag = name
+                    .strip_prefix("lists:")
+                    .unwrap_or("")
+                    .trim_start_matches('#')
+                    .to_ascii_lowercase();
+                self.lists = crate::lists::Lists::load(&self.dir, &tag)?;
+                self.mode = if tag.is_empty() { Lists } else { TagList };
+            }
             "trash" => {
                 self.trash = Deleted::list()?;
                 self.mode = Trash;
@@ -504,10 +527,7 @@ impl App {
                 self.input = field("~/Journal/eko")
             }
             "help" => self.mode = Help,
-            "tutorial" if self.dev => {
-                self.speech_frame = 0;
-                self.mode = Tutorial(0)
-            }
+            "tutorial" if self.dev => self.show_page(Page::Hello),
             "reload" if self.dev => self.reload = true,
             _ => self.notice = "Unknown command · /help".into(),
         }
@@ -554,7 +574,7 @@ impl App {
             Char('.') => return b.open(b.path.clone(), !b.hidden),
             Char('p') | Tab => {
                 self.input = field(&format!("{}/", b.path.display()));
-                self.mode = Dir;
+                self.path_prompt();
                 return Ok(());
             }
             _ => return Ok(()),
@@ -568,10 +588,15 @@ impl App {
     }
     fn review_folder(&mut self, dst: PathBuf) -> Result<()> {
         if self.dir.as_os_str().is_empty() {
+            let guided = self.guided_browser || self.mode == Tutorial(Page::Folder);
             migrate(None, &dst)?;
             self.browser = Default::default();
             self.dir = dst;
-            return self.open(&today());
+            self.open(&today())?;
+            if guided {
+                self.show_page(Page::Goodbye);
+            }
+            return Ok(());
         }
         self.plan = Some(Plan::preview(&self.dir, &dst)?);
         self.choice = 0;
@@ -590,7 +615,11 @@ impl App {
                 "Save or clear the shared draft first"
             );
         }
-        let result = plan.apply(action);
+        let result = if action == Action::Switch {
+            plan.apply(action)
+        } else {
+            crate::lists::with_transfer(&self.dir, &plan.destination, || plan.apply(action))
+        };
         // A move may have activated the new directory before cleanup failed.
         if result.is_err() && configured()?.as_ref() != Some(&plan.destination) {
             return result;
@@ -614,6 +643,13 @@ impl App {
         }
         .into();
         Ok(())
+    }
+    pub fn list_names(&self) -> impl Iterator<Item = &String> {
+        let query = self.input.lines().join("");
+        self.lists
+            .groups
+            .keys()
+            .filter(move |tag| fuzzy(query.trim_start_matches('#'), tag))
     }
     pub fn archive_rows(&self) -> Vec<&(String, String)> {
         let q = self.input.lines().join("");
@@ -720,7 +756,7 @@ impl App {
                 self.current = now;
                 return Ok(true);
             }
-            if self.draft().is_empty() && self.edit.is_null() {
+            if self.draft().is_empty() && self.edit.is_null() && self.mode != ListEdit {
                 self.open(&now)?;
                 return Ok(true);
             }
@@ -736,7 +772,10 @@ impl App {
                 .map(|(i, _)| self.day.entries[*i]["id"].clone());
             self.day = Day::parse(&self.day.date, raw);
             self.cache.clear();
-            if matches!(self.mode, Trash | Purge) {
+            if matches!(
+                self.mode,
+                Trash | Purge | Lists | TagList | ListInfo | ListEdit | ListRemove
+            ) {
                 return Ok(true);
             }
             self.selected = self
@@ -748,32 +787,73 @@ impl App {
         }
         Ok(false)
     }
+    fn show_page(&mut self, page: Page) {
+        self.mode = Tutorial(page);
+        self.guided_browser = false;
+        self.speech = Speech::default();
+        self.input = if page == Page::Folder && self.dir.as_os_str().is_empty() {
+            field("~/Journal/eko")
+        } else {
+            field("")
+        };
+    }
+
+    fn path_prompt(&mut self) {
+        if self.guided_browser {
+            self.guided_browser = false;
+            self.mode = Tutorial(Page::Folder);
+            self.speech.finish();
+        } else {
+            self.mode = Dir;
+        }
+    }
+
+    fn tutorial_key(&mut self, page: Page, k: KeyEvent, cancel: bool) -> Result<()> {
+        use Page::*;
+        let first_run = self.dir.as_os_str().is_empty();
+        if cancel {
+            self.input = field("");
+            self.browser = Default::default();
+            if first_run {
+                self.command("dir")?;
+            } else {
+                self.mode = Write;
+            }
+            return Ok(());
+        }
+        if k.code == Enter && self.speech.speaking() {
+            self.speech.finish();
+            return Ok(());
+        }
+        match (page, k.code) {
+            (Hello, Enter) => self.show_page(DailyFile),
+            (DailyFile, Enter) => self.show_page(Preview),
+            (Preview, Enter) => self.show_page(Folder),
+            (Folder, Enter) if first_run => {
+                self.review_folder(crate::folder::input(&self.input.lines().join(""))?)?;
+            }
+            (Folder, Tab) if first_run => {
+                self.browse()?;
+                self.guided_browser = true;
+            }
+            (Folder, Enter) => self.show_page(Goodbye),
+            (Goodbye, Enter) => self.mode = Write,
+            (Folder, _) if first_run => {
+                self.speech.finish();
+                self.input.input(k);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn overlay(&mut self, k: KeyEvent) -> Result<()> {
         let ctrl = k.modifiers.contains(M::CONTROL);
         let cancel = k.code == Esc || ctrl && k.code == Char('c');
         let enter = k.code == Enter;
         let input = self.input.lines().join("");
-        if let Tutorial(step) = self.mode {
-            if cancel || step == 2 && enter {
-                self.practice.clear();
-                self.input = field("");
-                if self.dir.as_os_str().is_empty() {
-                    self.command("dir")?
-                } else {
-                    self.mode = Write
-                }
-            } else if enter {
-                if step == 1 {
-                    ensure!(!input.trim().is_empty(), "Type a line, then press Enter");
-                    self.practice = format!("{}  {input}", &stamp()[11..16]);
-                    self.input = field("")
-                }
-                self.speech_frame = 0;
-                self.mode = Tutorial(step + 1)
-            } else if step == 1 {
-                self.input.input(k);
-            }
-            return Ok(());
+        if let Tutorial(page) = self.mode {
+            return self.tutorial_key(page, k, cancel);
         }
         if cancel {
             match self.mode {
@@ -789,7 +869,9 @@ impl App {
                 Dir if !self.browser.rows.is_empty() => self.mode = Browse,
                 Browse => {
                     self.browser = Default::default();
-                    if self.dir.as_os_str().is_empty() {
+                    if self.guided_browser {
+                        self.path_prompt();
+                    } else if self.dir.as_os_str().is_empty() {
                         self.command("dir")?;
                     } else {
                         self.mode = Write
@@ -799,6 +881,23 @@ impl App {
                 Filter => {
                     self.mode = Tree;
                     self.filter.clear()
+                }
+                ListInfo => self.mode = TagList,
+                ListEdit | ListRemove => {
+                    self.list_editor = field("");
+                    self.mode = TagList;
+                }
+                TagList if self.lists.removed => {
+                    self.lists.removed = false;
+                    self.selected = 0;
+                }
+                TagList if self.lists.back.is_some() => {
+                    self.selected = self.lists.back.take().unwrap();
+                    self.mode = Lists;
+                }
+                Lists | TagList => {
+                    self.lists = Default::default();
+                    self.mode = Write;
                 }
                 Purge => self.mode = Trash,
                 Trash => {
@@ -831,11 +930,35 @@ impl App {
                 Enter => self.confirm_directory()?,
                 _ => {}
             },
+            ListEdit => {
+                if enter && k.modifiers.is_empty() {
+                    let text = self.list_editor.lines().join("\n");
+                    self.lists
+                        .change(&self.dir, self.selected, Change::Edit(text))?;
+                    self.list_editor = field("");
+                    self.mode = TagList;
+                } else if enter || ctrl && k.code == Char('j') {
+                    self.list_editor.insert_newline();
+                } else {
+                    self.list_editor.input(k);
+                }
+            }
+            ListRemove => {
+                if enter {
+                    self.lists
+                        .change(&self.dir, self.selected, Change::Remove)?;
+                    self.selected = self
+                        .selected
+                        .min(self.lists.items().len().saturating_sub(1));
+                    self.mode = TagList;
+                }
+            }
+            ListInfo if enter || k.code == Char('i') => self.mode = TagList,
             Help => match k.code {
                 Enter | Char('q') => self.mode = Write,
                 Up | PageUp => self.selected = self.selected.saturating_sub(1),
                 Down | PageDown => {
-                    self.selected = (self.selected + 1).min(if self.dev { 20 } else { 18 })
+                    self.selected = (self.selected + 1).min(if self.dev { 21 } else { 19 })
                 }
                 _ => {}
             },
@@ -875,8 +998,12 @@ impl App {
                 Char('n') => self.mode = Trash,
                 _ => {}
             },
-            Archive | Tree | Filter | Trash => {
-                let len = if self.mode == Trash {
+            Archive | Tree | Filter | Trash | Lists | TagList => {
+                let len = if self.mode == Lists {
+                    self.list_names().count()
+                } else if self.mode == TagList {
+                    self.lists.items().len()
+                } else if self.mode == Trash {
                     self.trash.len()
                 } else if self.mode == Archive {
                     self.archive_rows().len()
@@ -899,6 +1026,41 @@ impl App {
                         .selected
                         .saturating_add_signed(delta)
                         .min(len.saturating_sub(1))
+                } else if self.mode == Lists {
+                    if enter {
+                        let tag = self.list_names().nth(self.selected).cloned();
+                        if let Some(tag) = tag {
+                            self.lists.tag = tag;
+                            self.lists.back = Some(self.selected);
+                            self.selected = 0;
+                            self.mode = TagList;
+                        }
+                    } else {
+                        self.input.input(k);
+                        self.selected = 0;
+                    }
+                } else if self.mode == TagList {
+                    if matches!(k.code, Char('t' | 'r')) && k.modifiers.is_empty() {
+                        self.lists.removed = !self.lists.removed;
+                        self.selected = 0;
+                    } else if self.selected < len && k.modifiers.is_empty() {
+                        match k.code {
+                            Enter if self.lists.removed => {
+                                self.lists
+                                    .change(&self.dir, self.selected, Change::Restore)?;
+                                self.selected = self
+                                    .selected
+                                    .min(self.lists.items().len().saturating_sub(1));
+                            }
+                            Char('i') => self.mode = ListInfo,
+                            Char('e') if !self.lists.removed => {
+                                self.list_editor = field(&self.lists.items()[self.selected].text);
+                                self.mode = ListEdit;
+                            }
+                            Char('d') if !self.lists.removed => self.mode = ListRemove,
+                            _ => {}
+                        }
+                    }
                 } else if self.mode == Trash {
                     if k.code == Char('d')
                         && k.modifiers.is_empty()
@@ -1146,10 +1308,14 @@ impl App {
             && self.mode == Write
             && !self.past()
             && self.options().is_empty()
-            && !(self.editor.lines().len() == 1
-                && ["/dir ", "/change-directory "]
-                    .iter()
-                    .any(|prefix| self.editor.lines()[0].starts_with(prefix)))
+            && !(self.editor.lines().len() == 1 && {
+                let line = &self.editor.lines()[0];
+                line.starts_with("/dir ")
+                    || line.starts_with("/change-directory ")
+                    || line
+                        .strip_prefix("/lists:")
+                        .is_some_and(|tag| !tag.contains(char::is_whitespace))
+            })
         {
             return self.share_command_text();
         }
@@ -1170,10 +1336,28 @@ impl App {
     fn event(&mut self, e: Event) -> Result<()> {
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
-            Event::Paste(_) if matches!(self.mode, Tutorial(0 | 2) | Review) => {}
+            Event::Paste(s) if matches!(self.mode, Tutorial(_)) => {
+                match self.mode {
+                    Tutorial(Page::Folder) if self.dir.as_os_str().is_empty() => {
+                        self.input = field(s.trim())
+                    }
+                    _ => return Ok(()),
+                }
+                self.speech.finish();
+            }
+            Event::Paste(_) if self.mode == Review => {}
+            Event::Paste(s) if self.mode == Lists => {
+                self.input.insert_str(s.replace(['\n', '\r'], " "));
+                self.selected = 0;
+            }
+            Event::Paste(s) if self.mode == ListEdit => {
+                self.list_editor
+                    .insert_str(s.replace("\r\n", "\n").replace('\r', "\n"));
+            }
+            Event::Paste(_) if matches!(self.mode, TagList | ListInfo | ListRemove) => {}
             Event::Paste(s) if self.mode == Browse => {
                 self.input = field(s.trim());
-                self.mode = Dir;
+                self.path_prompt();
             }
             Event::Paste(s) => {
                 if self.mode == Write {
@@ -1201,6 +1385,7 @@ impl Drop for Restore {
     fn drop(&mut self) {
         let _ = execute!(
             io::stdout(),
+            terminal::EndSynchronizedUpdate,
             event::PopKeyboardEnhancementFlags,
             event::DisableBracketedPaste,
             event::DisableMouseCapture,
@@ -1249,7 +1434,10 @@ fn interactive(app: &mut App) -> Result<()> {
             event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         )
     )?;
-    let mut term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    // A popup changes the brightness of the entire journal. Batch the diff
+    // even on terminals that ignore synchronized output.
+    let output = io::BufWriter::with_capacity(64 * 1024, io::stdout());
+    let mut term = Terminal::new(CrosstermBackend::new(output))?;
     let mut watch = Watch::default();
     let mut fallback = Instant::now();
     let mut cleanup = Instant::now();
@@ -1259,22 +1447,34 @@ fn interactive(app: &mut App) -> Result<()> {
     let mut notice = Instant::now();
     while !app.quit && !app.reload {
         if dirty {
+            queue!(term.backend_mut(), terminal::BeginSynchronizedUpdate)?;
             term.draw(|f| view::draw(f, app))?;
+            execute!(term.backend_mut(), terminal::EndSynchronizedUpdate)?;
             dirty = false
         }
-        if event::poll(Duration::from_millis(100))? {
+        let wait = if matches!(app.mode, Tutorial(_)) {
+            app.speech.interval()
+        } else {
+            Duration::from_millis(100)
+        };
+        if event::poll(wait)? {
+            let had_popup = app.mode != Write;
             if let Err(e) = app.process(event::read()?) {
                 app.notice = e.to_string()
             }
             dirty = true;
-            notice = Instant::now()
+            notice = Instant::now();
+            // Show the restored journal before periodic disk maintenance.
+            if had_popup && app.mode == Write {
+                continue;
+            }
+        }
+        if let Tutorial(page) = app.mode {
+            dirty |= app
+                .speech
+                .advance(page.message(!app.dir.as_os_str().is_empty(), app.compact_dialogue));
         }
         if clock.elapsed() >= Duration::from_millis(100) {
-            // One short ripple per line of dialogue, with no input delay.
-            if matches!(app.mode, Tutorial(_)) && app.speech_frame < 7 {
-                app.speech_frame += 1;
-                dirty = true;
-            }
             match app.sync_draft() {
                 Ok(changed) => dirty |= changed,
                 Err(e) => {
@@ -1446,7 +1646,7 @@ mod tests {
     }
     fn setup() -> Result<App> {
         let mut a = App::new(false)?;
-        assert!(a.mode == Tutorial(0));
+        assert!(a.mode == Tutorial(Page::Hello));
         a.key(KeyEvent::new(Esc, M::NONE))?;
         assert!(a.mode == Dir);
         a.key(KeyEvent::new(Enter, M::NONE))?;
@@ -1586,9 +1786,9 @@ mod tests {
         isolated("compact_logo", || {
             let mut a = setup()?;
             let mut t = Terminal::new(TestBackend::new(80, 24))?;
-            for mode in [Write, Tutorial(0)] {
+            for mode in [Write, Tutorial(Page::Hello)] {
                 a.mode = mode;
-                a.speech_frame = 7;
+                a.speech.finish();
                 t.draw(|f| view::draw(f, &mut a))?;
                 let b = t.backend().buffer();
                 let rows: Vec<String> = (0..24)
@@ -1605,18 +1805,59 @@ mod tests {
         })
     }
     #[test]
+    fn welcome_prioritizes_writing() {
+        isolated("welcome_prioritizes_writing", || {
+            let mut a = setup()?;
+            for (w, h, cue) in [
+                (16, 12, "Enter saves"),
+                (16, 24, "Enter saves"),
+                (32, 13, "Type and press Enter."),
+                (150, 46, "Type and press Enter."),
+            ] {
+                let mut t = Terminal::new(TestBackend::new(w, h))?;
+                t.draw(|f| view::draw(f, &mut a))?;
+                let b = t.backend().buffer();
+                let rows: Vec<String> = (0..h)
+                    .map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect())
+                    .collect();
+                assert!(rows.iter().any(|row| row.contains(cue)), "{rows:?}");
+                let screen = rows.join("\n");
+                assert!(!screen.contains(&crate::folder::display(&a.dir)));
+                let title = concat!("EKO v", env!("CARGO_PKG_VERSION"));
+                assert_eq!(screen.contains(title), h > 12, "{screen}");
+                if w >= 80 {
+                    assert_eq!(screen.matches(&a.day.date).count(), 1);
+                }
+            }
+            Ok(())
+        })
+    }
+    #[test]
     fn tutorial_dialogue() {
         isolated("tutorial_dialogue", || {
             let mut a = App::new(false)?;
             a.process(Event::Paste("ignored".into()))?;
-            for step in 0..3 {
-                assert!(a.mode == Tutorial(step));
+            use Page::*;
+            for (step, expected) in [
+                (Hello, "Eko"),
+                (DailyFile, "JSONL"),
+                (Preview, "logged"),
+                (Folder, "Where"),
+                (Goodbye, "See you"),
+            ] {
+                assert!(a.mode == Tutorial(step), "{step:?}");
+                assert!(a.speech.speaking());
+                a.process(press(Enter))?;
+                assert!(a.mode == Tutorial(step) && !a.speech.speaking());
                 for (w, h) in [
                     (16, 9),
+                    (16, 19),
                     (34, 9),
                     (40, 12),
                     (40, 14),
                     (72, 11),
+                    (50, 20),
+                    (50, 19),
                     (80, 24),
                     (120, 35),
                 ] {
@@ -1633,52 +1874,126 @@ mod tests {
                             && screen.contains("Esc"),
                         "{screen}"
                     );
-                    assert_eq!(screen.matches('┌').count(), 1);
-                    assert_eq!(screen.matches('┘').count(), 1);
+                    let typing = matches!(step, Folder);
+                    let frames = if typing && matches!(h, 10 | 11 | 14..) {
+                        2
+                    } else {
+                        1
+                    };
+                    assert_eq!(screen.matches('┌').count(), frames, "{screen}");
+                    assert_eq!(screen.matches('┘').count(), frames, "{screen}");
+                    if typing {
+                        assert!(!b.content.iter().any(|cell| {
+                            cell.modifier.contains(ratatui::style::Modifier::UNDERLINED)
+                        }));
+                    }
                     if h >= 12 {
                         let title = rows.iter().position(|r| r.contains("EKO")).unwrap();
                         let name = rows[title].find("EKO").unwrap();
                         assert!(rows[title][..name].contains(['▀', '▄']));
+                    }
+                    assert!(screen.contains(expected), "{step:?} {screen}");
+                    assert!(!screen.contains('◆'));
+                    if step == Preview {
+                        let prompt = rows.iter().position(|r| r.contains("logged")).unwrap();
+                        let entry = rows.iter().position(|r| r.contains("Walked")).unwrap();
+                        assert!(prompt + 2 < entry, "{screen}");
+                        assert!(rows[entry].contains('│'));
+                        if w >= 80 {
+                            assert!(
+                                screen.contains("Sample entry. This isn't saved."),
+                                "{screen}"
+                            );
+                            assert!(screen.contains("Enter  Next"), "{screen}");
+                        }
+                    }
+                    if step == Goodbye {
                         assert!(
-                            rows[title + 2..]
-                                .iter()
-                                .any(|r| r.contains(["Eko", "practice", "Tea"][step as usize]))
+                            screen.contains("Run eko")
+                                && screen.contains("journaling.")
+                                && screen.contains("See you"),
+                            "{screen}"
                         );
                     }
-                    match step {
-                        0 => assert!(screen.contains("time."), "{screen}"),
-                        1 => assert!(
-                            screen.contains("save it.") && screen.contains(">"),
+                    if step == DailyFile {
+                        assert!(screen.contains("timestamp"), "{screen}");
+                        assert!(
+                            !screen.contains("Where") && !screen.contains("Tab"),
                             "{screen}"
-                        ),
-                        _ => assert!(
-                            screen.contains("/open")
-                                && screen.contains("Tea")
-                                && screen.contains("days"),
+                        );
+                    }
+                    if step == Folder {
+                        assert!(
+                            screen.contains("Tab") && screen.contains("journal?"),
                             "{screen}"
-                        ),
+                        );
+                        assert!(!screen.contains("JSONL"), "{screen}");
                     }
                 }
-                if step == 1 {
-                    assert!(a.process(press(Enter)).is_err());
-                    a.process(Event::Paste("Tea".into()))?;
+                if step == Folder {
+                    a.process(press(Tab))?;
+                    assert!(a.mode == Browse);
+                    a.process(press(Esc))?;
+                    assert!(a.mode == Tutorial(Folder));
                 }
                 a.process(press(Enter))?;
             }
-            assert!(a.mode == Dir && a.practice.is_empty());
-            a.process(press(Enter))?;
             assert!(a.mode == Write && a.day.entries.is_empty());
             assert!(a.draft().is_empty());
             assert!(Shared::acquire()?.read()? == Some(V::Null));
+            a.command("tutorial")?;
+            assert!(a.mode == Write);
             a.dev = true;
             a.command("tutorial")?;
-            a.process(press(Enter))?;
+            for _ in 0..2 {
+                a.process(press(Enter))?;
+            }
+            assert!(a.mode == Tutorial(DailyFile));
             a.process(press(Char('x')))?;
             a.process(press(Esc))?;
             assert!(a.mode == Write && a.input.lines()[0].is_empty());
             Ok(())
         })
     }
+    #[test]
+    fn tutorial_replay_leaves_folder_unchanged() {
+        isolated("tutorial_replay_leaves_folder_unchanged", || {
+            let mut a = setup()?;
+            let original = a.dir.clone();
+            for dev in [false, true] {
+                a.dev = dev;
+                a.process(press(Char('/')))?;
+                assert!(a.options().iter().any(|c| c.0 == "help"));
+                assert_eq!(a.options().iter().any(|c| c.0 == "tutorial"), dev);
+                a.process(press(Esc))?;
+            }
+            a.process(press(Char('/')))?;
+            a.process(Event::Paste("tutorial".into()))?;
+            a.process(press(Enter))?;
+            assert!(a.mode == Tutorial(Page::Hello));
+            for _ in 0..2 {
+                a.process(press(Enter))?;
+            }
+            assert!(a.mode == Tutorial(Page::DailyFile));
+            for _ in 0..2 {
+                a.process(press(Enter))?;
+            }
+            assert!(a.mode == Tutorial(Page::Preview));
+            for _ in 0..2 {
+                a.process(press(Enter))?;
+            }
+            assert!(a.mode == Tutorial(Page::Folder));
+            a.process(Event::Paste("~/other".into()))?;
+            for _ in 0..4 {
+                a.process(press(Enter))?;
+            }
+            assert!(a.mode == Write && a.day.entries.is_empty());
+            assert_eq!(configured()?, Some(original));
+            assert!(!expand("~/other")?.exists());
+            Ok(())
+        })
+    }
+
     #[test]
     fn archive_draft() {
         isolated("archive_draft", || {
@@ -1724,6 +2039,210 @@ mod tests {
     }
     fn press(code: crossterm::event::KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, M::NONE))
+    }
+    #[test]
+    fn independent_list_items() {
+        isolated("independent_list_items", || {
+            let mut a = setup()?;
+            write(&mut a, "#goal #fitness six pullups")?;
+            let old = yesterday(&mut a)?;
+            let past = Day::load(&a.dir, &old)?.raw;
+            a.open(&today())?;
+            let today_bytes = a.day.raw.clone();
+            a.command("lists:goal")?;
+            let file = a.dir.join("lists.jsonl");
+            a.process(press(Char('e')))?;
+            a.process(Event::Paste("ignore".into()))?;
+            a.process(press(Esc))?;
+            assert!(!file.exists());
+            a.process(press(Char('e')))?;
+            a.list_editor = field("ten pullups");
+            a.process(Event::Paste("\n#other".into()))?;
+            let mut t = Terminal::new(TestBackend::new(42, 14))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            a.process(press(Enter))?;
+            assert_eq!(a.lists.items()[0].text, "ten pullups\n#other");
+            a.process(press(Char('o')))?;
+            assert!(a.mode == TagList);
+            a.process(press(Enter))?;
+            assert!(a.mode == TagList && a.selected == 0);
+            a.process(press(Char('d')))?;
+            a.process(press(Esc))?;
+            assert_eq!(a.lists.items().len(), 1);
+            a.process(press(Char('d')))?;
+            a.process(press(Enter))?;
+            assert!(a.lists.items().is_empty());
+            a.process(press(Esc))?;
+            let mut b = App::new(false)?;
+            b.command("lists")?;
+            assert_eq!(
+                b.list_names().map(String::as_str).collect::<Vec<_>>(),
+                ["fitness", "goal"]
+            );
+            assert_eq!(
+                b.lists.groups["fitness"].active[0].text,
+                "#goal #fitness six pullups"
+            );
+            b.process(press(Down))?;
+            b.process(press(Enter))?;
+            b.process(press(Char('r')))?;
+            assert_eq!(b.lists.items()[0].text, "ten pullups\n#other");
+            b.process(press(Enter))?;
+            b.process(press(Esc))?;
+            assert_eq!(b.lists.items()[0].text, "ten pullups\n#other");
+            a.command("lists:goal")?;
+            assert_eq!(a.lists.items()[0].text, "ten pullups\n#other");
+            assert_eq!(Day::load(&a.dir, &old)?.raw, past);
+            assert_eq!(Day::load(&a.dir, &today())?.raw, today_bytes);
+            assert!(Deleted::list()?.is_empty());
+            Ok(())
+        })
+    }
+    #[test]
+    fn list_write_conflicts() {
+        isolated("list_write_conflicts", || {
+            let mut a = setup()?;
+            write(&mut a, "#todo #goal read")?;
+            let mut b = App::new(false)?;
+            a.command("lists:todo")?;
+            b.command("lists:todo")?;
+            a.lists.change(&a.dir, 0, Change::Edit("new".into()))?;
+            assert!(b.lists.change(&b.dir, 0, Change::Remove).is_err());
+            b.command("lists:goal")?;
+            b.lists.change(&b.dir, 0, Change::Remove)?;
+            a.command("lists:todo")?;
+            assert_eq!(a.lists.items()[0].text, "new");
+            let file = a.dir.join("lists.jsonl");
+            fs::write(&file, "bad data")?;
+            assert!(a.lists.change(&a.dir, 0, Change::Remove).is_err());
+            assert_eq!(fs::read_to_string(file)?, "bad data");
+            assert_eq!(a.lists.items()[0].text, "new");
+            Ok(())
+        })
+    }
+    #[test]
+    fn wrapped_list_entries() {
+        isolated("wrapped_list_entries", || {
+            let mut a = setup()?;
+            write(&mut a, "#todo older")?;
+            write(&mut a, "#todo read attention is all you need today\n第二行")?;
+            a.command("lists:todo")?;
+            for (width, expected) in [
+                (
+                    26,
+                    vec!["read attention is", "all you need today", "第 二 行"],
+                ),
+                (90, vec!["read attention is all you need today", "第 二 行"]),
+            ] {
+                let mut t = Terminal::new(TestBackend::new(width, 30))?;
+                t.draw(|f| view::draw(f, &mut a))?;
+                let b = t.backend().buffer();
+                let text = |y| {
+                    (4..width - 2)
+                        .map(|x| b[(x, y)].symbol())
+                        .collect::<String>()
+                };
+                let first = (0..30)
+                    .find(|&y| text(y).starts_with("read attention"))
+                    .unwrap();
+                let prefix = (2..4).map(|x| b[(x, first)].symbol()).collect::<String>();
+                assert_eq!(prefix, "• ");
+                for (i, line) in expected.iter().enumerate() {
+                    let y = first + i as u16;
+                    assert_eq!(text(y).trim_end(), *line);
+                    assert_eq!(b[(4, y)].bg, ratatui::style::Color::Rgb(244, 244, 244));
+                }
+                let older = first + expected.len() as u16;
+                assert_eq!(text(older).trim_end(), "older");
+                assert_eq!(b[(2, older)].symbol(), "•");
+            }
+            a.process(press(Down))?;
+            a.process(press(Char('i')))?;
+            assert!(a.mode == ListInfo);
+            let mut t = Terminal::new(TestBackend::new(60, 20))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            let screen: String = t
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(screen.contains(&today()));
+            assert!(screen.contains(&strval(&a.day.entries[0]["ts"])[11..16]));
+            a.process(press(Esc))?;
+            assert!(a.mode == TagList && a.selected == 1);
+            a.process(press(Enter))?;
+            assert!(a.mode == TagList && a.selected == 1);
+            Ok(())
+        })
+    }
+    #[test]
+    fn hashtag_lists() {
+        isolated("hashtag_lists", || {
+            let mut a = setup()?;
+            write(&mut a, "#TODO earlier")?;
+            let old = yesterday(&mut a)?;
+            let past = Day::load(&a.dir, &old)?;
+            a.open(&today())?;
+            write(&mut a, "#todo read the paper #ToDo #goal")?;
+            write(&mut a, "#tree #trash #todo side branch")?;
+            let root = strval(&a.day.entries[0]["id"]);
+            update(&a.dir, &today(), Op::Cursor(root), None)?;
+            write(&mut a, "#goal do 6 pullups")?;
+            let before = a.day.raw.clone();
+            for c in "/lists".chars() {
+                a.process(press(Char(c)))?;
+            }
+            a.process(press(Enter))?;
+            assert!(a.mode == Lists);
+            assert_eq!(
+                a.list_names().map(String::as_str).collect::<Vec<_>>(),
+                ["goal", "todo", "trash", "tree"]
+            );
+            assert_eq!(a.lists.groups["goal"].active.len(), 2);
+            let mut t = Terminal::new(TestBackend::new(40, 24))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            let b = t.backend().buffer();
+            assert!((0..24).any(|y| {
+                let row: String = (2..38).map(|x| b[(x, y)].symbol()).collect();
+                row == format!("{:<35}2", "#goal")
+            }));
+            a.process(press(Char('t')))?;
+            a.process(press(Enter))?;
+            assert!(a.mode == TagList);
+            let items = a.lists.items();
+            assert_eq!(items.len(), 3);
+            assert!(items[0].text.contains("side branch"));
+            assert_eq!(items[2].date(), old);
+            a.process(press(Down))?;
+            a.process(press(Enter))?;
+            assert!(a.mode == TagList && a.selected == 1);
+            a.process(press(Esc))?;
+            assert!(a.mode == Lists && a.list_names().count() == 3);
+            a.process(press(Esc))?;
+            assert!(a.mode == Write && a.lists.groups.is_empty());
+            assert_eq!(Day::load(&a.dir, &old)?.raw, past.raw);
+            assert_eq!(Day::load(&a.dir, &today())?.raw, before);
+
+            let e = &a.day.entries[1].clone();
+            let id = strval(&e["id"]);
+            let edited = update(&a.dir, &today(), Op::Edit(id, e, "#trash only"), None)?;
+            for c in "/lists:TrEE".chars() {
+                a.process(press(Char(c)))?;
+            }
+            a.process(press(Enter))?;
+            assert!(a.mode == TagList && a.lists.items().is_empty());
+            a.process(press(Esc))?;
+            assert!(a.mode == Write);
+            a.command("lists:trash")?;
+            assert_eq!(a.lists.items()[0].text, "#trash only");
+            a.process(press(Esc))?;
+            update(&a.dir, &today(), Op::Delete(id, &edited.entries[1]), None)?;
+            a.command("lists:trash")?;
+            assert!(a.lists.items().is_empty());
+            Ok(())
+        })
     }
     #[test]
     fn draft_sessions() {
@@ -1808,6 +2327,7 @@ mod tests {
                 "/",
                 "/tr",
                 "/tree",
+                "/lists:todo",
                 "/help",
                 "/dir /tmp/example",
                 "/change-directory /tmp/example",
@@ -2181,15 +2701,13 @@ mod tests {
             app.process(press(Enter))?;
             assert_eq!(app.dir, correct);
             assert!(!expand(escaped)?.exists());
-            let mut t = Terminal::new(TestBackend::new(74, 28))?;
+            assert_eq!(crate::folder::display(&app.dir), "iCloud Drive/Journal");
+            write(&mut app, "from phone")?;
+            let mut t = Terminal::new(TestBackend::new(100, 28))?;
             t.draw(|f| view::draw(f, &mut app))?;
             let b = t.backend().buffer();
-            assert!((0..28).any(|y| {
-                let row = (0..74).map(|x| b[(x, y)].symbol()).collect::<String>();
-                row.contains(&format!("v{} · ", env!("CARGO_PKG_VERSION")))
-                    && row.contains("iCloud Drive/Journal")
-            }));
-            write(&mut app, "from phone")?;
+            let footer = (0..100).map(|x| b[(x, 27)].symbol()).collect::<String>();
+            assert!(footer.contains("iCloud Drive/Journal"));
             let wrong = expand(escaped)?;
             fs::create_dir_all(&wrong)?;
             let cfg = config_path()?;
@@ -2334,7 +2852,7 @@ mod tests {
                 let b = t.backend().buffer();
                 let row = |y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>();
                 assert_eq!(row(16).trim_end(), format!("   {expected}"));
-                assert_eq!(row(22).trim_end(), "     (1/10)");
+                assert_eq!(row(22).trim_end(), "     (1/11)");
                 assert_eq!(b[(1, 11)].symbol(), "┌");
                 assert_eq!(b[(w - 2, 15)].symbol(), "┘");
                 assert_eq!(b[(1, 11)].fg, Color::Rgb(74, 74, 74));
@@ -2463,7 +2981,8 @@ mod tests {
                     Tree,
                     Archive,
                     Dir,
-                    Tutorial(2),
+                    Tutorial(Page::Preview),
+                    Tutorial(Page::Folder),
                     Write,
                     Label,
                     Delete,

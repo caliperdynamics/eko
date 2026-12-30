@@ -9,7 +9,9 @@
 
 ## Commands
 
-Run from `~/Developer/eko` (Node `>=22.19.0`, ESM, strict TypeScript):
+After every change, build and install the native Rust app locally before handing it back. Run `cargo build --locked --release`, install `target/release/eko` at `~/.local/bin/eko` with mode 755, and verify that `command -v eko` resolves to the new binary and `eko --version` succeeds.
+
+Legacy TypeScript commands from `~/Developer/eko` (Node `>=22.19.0`, ESM, strict TypeScript):
 
 ```bash
 npm run build      # Compile src/ -> dist/ via tsc (updates globally linked `eko`)

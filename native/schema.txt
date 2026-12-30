@@ -28,3 +28,12 @@ New IDs are UUIDv7. Legacy IDs remain valid. Edits and deletes replace files ato
 - `eko read [today|yesterday|YYYY-MM-DD|7d|YYYY-MM-DD..YYYY-MM-DD] [--json] [--all-branches]`
                                          Read resolved active-branch entries (deduplicated)
 - `eko schema`                           Print this specification
+
+## Hashtag lists
+
+Optional lists.jsonl holds one JSON object per changed (date, entryId, tag).
+{"schema":"eko/lists/v1","date":"YYYY-MM-DD","entryId":"opaque-id","tag":"goal","removed":false,"text":"do 10 pullups"}
+
+The tag is lowercase without #. A missing text field inherits the journal text.
+The removed flag hides the item from the active list. Journal text determines
+membership. List edits do not change daily files or appear in eko read.

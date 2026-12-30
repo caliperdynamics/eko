@@ -1,5 +1,7 @@
 use eko_core::{config, range, recovery, store};
 mod folder;
+mod lists;
+mod tutorial;
 mod ui;
 mod view;
 use anyhow::{Context, Result, bail};
@@ -151,7 +153,7 @@ fn main() -> Result<std::process::ExitCode> {
         Some("dir") if args.get(1).is_some_and(|s| s == "set") => {
             let src = dir()?;
             let dst = expand(&args[2..].join(" "))?;
-            let n = migrate(Some(&src), &dst)?;
+            let n = lists::with_transfer(&src, &dst, || migrate(Some(&src), &dst))?;
             println!(
                 "Moved {n} daily journal file(s) from {} to {}",
                 src.display(),
