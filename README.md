@@ -6,16 +6,9 @@
 
 Eko is a journal for your terminal. Type a thought and press **Enter**. Eko adds the current timestamp and saves it in a JSONL file on your computer. Each day gets a new journal.
 
-```text
-09:12
-Back to the draft. I still don't know how to start.
+[![Eko in a Mac terminal showing three timestamped journal entries, a #todo tag, and the writing prompt](assets/eko-preview.png)](https://caliperdynamics.com/embed/eko/)
 
-09:46
-The story I just told Mira should be the opening.
-
-10:03
-Sent her the new first page. #writing
-```
+[Watch Eko in action](https://caliperdynamics.com/embed/eko/)
 
 ## Install
 
