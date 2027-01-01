@@ -46,7 +46,7 @@ To update, close existing sessions and rerun the installer. If you're upgrading 
 
 Type `/` on a blank line to see suggestions. Press **Esc** to return to your draft.
 
-These commands are available in Eko 0.2.1. Check `/help` for the commands in your build.
+These commands are available in Eko 0.2.2. Check `/help` for the commands in your build.
 
 | Command                       | What it does                                                                                       |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- |
