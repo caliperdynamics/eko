@@ -63,9 +63,9 @@ These commands are available in Eko 0.2.1. Check `/help` for the commands in you
 
 ### Copy an entry
 
-Drag over text and use your terminal’s Copy shortcut, usually **Command+C** on macOS or **Ctrl+Shift+C** on Linux. Use **Page Up** and **Page Down** to scroll the journal.
+Drag over text in the journal feed. Eko copies the clean entry text when you release the mouse button, without the timestamp or the line wraps on screen. To copy a whole entry, press **Ctrl+T**, select it with the arrow keys, and press **c**. That preserves line breaks and works on past days. Press **Esc** to return to writing.
 
-To copy a whole entry without its timestamp, press **Ctrl+T**, select it with the arrow keys, and press **c**. This preserves line breaks and works on past days. Press **Esc** to return to writing.
+Scroll with the mouse wheel, **Page Up**, or **Page Down**. To use your terminal’s own selection, hold **Shift** while dragging (**Option** in iTerm2, **Fn** in Terminal.app).
 
 Eko uses `pbcopy` on macOS and `wl-copy`, `xclip`, or `xsel` on Linux.
 

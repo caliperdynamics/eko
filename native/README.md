@@ -26,7 +26,7 @@ EKO_CONFIG_PATH="$trial/config.json" ./target/release/eko doctor
 
 Temporary directories may disappear after reboot. Choose a permanent directory for real entries.
 
-Enter saves a thought. Shift+Enter inserts a newline in terminals that send a distinct key event. Ctrl+J also works. Ctrl+C cancels an edit or clears a draft. Use /quit to exit. Ctrl+T opens the tree and /open or Ctrl+O opens the day picker. Use /help for the remaining commands. Run with --dev to enable Ctrl+R and /reload after rebuilding.
+Enter saves a thought. Shift+Enter inserts a newline in terminals that send a distinct key event. Ctrl+J also works. Ctrl+C cancels an edit or clears a draft. Use /quit to exit. Ctrl+T opens the tree and /open or Ctrl+O opens the day picker. Use /help for the remaining commands. Run with --dev to enable Ctrl+R and /reload after rebuilding. Scroll with the wheel or PgUp/PgDn. Drag over the feed to select text; releasing copies the clean entry text without timestamps or screen wraps. Hold Shift (Option in iTerm2, Fn in Terminal.app) to use the terminal's own selection instead.
 
 ## First launch
 

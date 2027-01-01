@@ -104,8 +104,11 @@ def test(root):
         return [v for v in records() if v["type"]=="entry"]
     a = Terminal()
     # Reveal Hello, advance to how it works, then finish the slide.
-    # Mouse reporting would steal the terminal's native drag selection.
-    assert not re.search(r"\x1b\[\?(?:1000|1002|1003)h", a.last)
+    # Eko owns feed selection and scrolling; it requests button and drag events only.
+    assert re.search(r"\x1b\[\?1000h", a.last)
+    assert re.search(r"\x1b\[\?1002h", a.last)
+    assert re.search(r"\x1b\[\?1006h", a.last)
+    assert not re.search(r"\x1b\[\?1003h", a.last)
     assert "Skip" in a.last, a.last[-600:]
     a.send('\r\r')
     files = a.send('\r')
@@ -124,6 +127,11 @@ def test(root):
     assert entries()[0]["tags"] == ["one"], a.last[-500:]
     a.send("\x1b[200~こんにちは\nsecond line\x1b[201~\r")
     assert entries()[1]['text']=="こんにちは\nsecond line",entries()
+    # Drag selection copies clean source text, without timestamps or wrap breaks.
+    a.send("\x1b[<0;13;5M\x1b[<0;18;5m", 0.4)
+    assert clipboard.read_text() == "hello", a.last[-500:]
+    a.send("\x1b[<0;13;7M\x1b[<0;13;10m", 0.4)
+    assert clipboard.read_text() == entries()[1]["text"], a.last[-500:]
     original = path.read_bytes()
     # Copy a multiline entry and another row without changing the draft or branch.
     a.send("draft")

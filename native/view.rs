@@ -26,7 +26,40 @@ fn inverse() -> Style {
     Style::new().bg(PAPER).fg(gray(17))
 }
 type Row = Line<'static>;
-pub type Cache = HashMap<String, (String, String, String, usize, Vec<Row>)>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SourcePos {
+    pub line: usize,
+    pub byte: usize,
+}
+
+pub struct FeedLayout {
+    pub x: u16,
+    pub top: u16,
+    pub rows: Vec<Vec<Option<SourcePos>>>,
+}
+
+impl FeedLayout {
+    pub fn hit(&self, column: u16, row: u16) -> Option<SourcePos> {
+        let j = row.checked_sub(self.top)? as usize;
+        let row = self.rows.get(j)?;
+        if row.is_empty() {
+            return None;
+        }
+        let col = column.checked_sub(self.x)? as usize;
+        row.get(col.min(row.len() - 1)).copied().flatten()
+    }
+}
+
+pub struct Entry {
+    label: String,
+    text: String,
+    edited: String,
+    width: usize,
+    rows: Vec<Row>,
+    map: Vec<Vec<usize>>,
+}
+
+pub type Cache = HashMap<String, Entry>;
 fn line(f: &mut Frame, x: u16, y: u16, w: u16, s: impl Into<Row>) {
     if y < f.area().height {
         f.render_widget(s.into(), Rect::new(x, y, w, 1))
@@ -70,14 +103,51 @@ fn logo(frame: u8) -> Vec<Row> {
 }
 
 fn prose(text: &str, width: usize) -> Vec<Row> {
+    prose_rows(text, width).0
+}
+
+fn finish_row(
+    row: Row,
+    cells: &mut Vec<usize>,
+    last: usize,
+    out: &mut Vec<Row>,
+    maps: &mut Vec<Vec<usize>>,
+) {
+    let mut map = std::mem::take(cells);
+    map.push(last);
+    out.push(row);
+    maps.push(map);
+}
+
+// Wrap prose and remember, for each display column, the byte offset in
+// `text` that produced it. A sentinel ends each row, so a screen selection
+// can copy the original text without timestamps, margins or wrap breaks.
+fn prose_rows(text: &str, width: usize) -> (Vec<Row>, Vec<Vec<usize>>) {
     let mut out = vec![];
-    for raw in text.lines() {
+    let mut maps = vec![];
+    if text.is_empty() {
+        return (out, maps);
+    }
+    let mut pieces: Vec<&str> = text.split('\n').collect();
+    if text.ends_with('\n') {
+        pieces.pop();
+    }
+    let mut base = 0usize;
+    for raw in pieces {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let start = base;
+        base += raw.len() + 1;
         let mut row = Line::default();
-        for token in raw.split_inclusive(char::is_whitespace) {
+        let mut cells: Vec<usize> = vec![];
+        let mut last = start;
+        let mut cursor = start;
+        for token in line.split_inclusive(char::is_whitespace) {
             // Keep brackets, punctuation and following spaces in the body ink.
             static INLINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
                 regex::Regex::new(r"(?:^|\()(#[a-zA-Z0-9][a-zA-Z0-9/_-]*|https?://[^\s]+)").unwrap()
             });
+            let token_start = cursor;
+            cursor += token.len();
             let highlight = INLINE.captures(token).and_then(|c| c.get(1)).map(|m| {
                 let end = m
                     .as_str()
@@ -86,8 +156,14 @@ fn prose(text: &str, width: usize) -> Vec<Row> {
                 m.start()..m.start() + end
             });
             if row.width() + token.trim_end().width() > width && row.width() > 0 {
-                out.push(row);
-                row = Line::default()
+                finish_row(
+                    std::mem::take(&mut row),
+                    &mut cells,
+                    last,
+                    &mut out,
+                    &mut maps,
+                );
+                last = token_start;
             }
             let mut chunk = String::new();
             let mut used = row.width();
@@ -110,18 +186,27 @@ fn prose(text: &str, width: usize) -> Vec<Row> {
                         continue;
                     }
                     row.push_span(Span::styled(std::mem::take(&mut chunk), style));
-                    out.push(row);
-                    row = Line::default();
-                    used = 0
+                    finish_row(
+                        std::mem::take(&mut row),
+                        &mut cells,
+                        last,
+                        &mut out,
+                        &mut maps,
+                    );
+                    used = 0;
                 }
                 chunk.push(c);
+                for _ in 0..n {
+                    cells.push(token_start + idx);
+                }
+                last = token_start + idx + c.len_utf8();
                 used += n
             }
             row.push_span(Span::styled(chunk, style))
         }
-        out.push(row)
+        finish_row(row, &mut cells, last, &mut out, &mut maps);
     }
-    out
+    (out, maps)
 }
 fn day_label(d: &str) -> String {
     date(d).map_or_else(|_| d.to_owned(), |n| n.format("%Y-%m-%d (%a)").to_string())
@@ -199,6 +284,7 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
         intro.push(Line::default());
     }
     if active.is_empty() {
+        a.feed = None;
         let available = height.saturating_sub(intro.len());
         for (i, l) in intro.into_iter().take(height).enumerate() {
             line(f, x, 3 + i as u16, width, l)
@@ -244,16 +330,16 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
         }
         return;
     }
-    let mut rows: Vec<_> = intro.iter().collect();
     for &i in &active {
         let e = &day.entries[i];
         let key = strval(&e["id"]);
         let text = strval(&e["text"]);
         let edited = strval(&e["editedAt"]);
         let label = day.label(i);
-        if !a.cache.get(key).is_some_and(|(l, t, ed, n, _)| {
-            l == label && t == text && ed == edited && *n == width as usize
-        }) {
+        let stale = !a.cache.get(key).is_some_and(|c| {
+            c.label == label && c.text == text && c.edited == edited && c.width == width as usize
+        });
+        if stale {
             let mut stamp = vec![strval(&e["ts"])[11..16].to_string().fg(MUTE)];
             if !label.is_empty() {
                 stamp.push(format!("  [{label}]").fg(PAPER))
@@ -261,29 +347,113 @@ fn feed(f: &mut Frame, a: &mut App, bottom: u16) {
             if !edited.is_empty() || e.get("revises").is_some() || e.get("history").is_some() {
                 stamp.push("  ✎".fg(MUTE))
             }
-            let mut lines = vec![Line::from(stamp)];
-            lines.extend(prose(text, width as usize));
-            lines.push(Line::default());
+            let stamp = Line::from(stamp);
+            let stamp_width = stamp.width();
+            let mut rows = vec![stamp];
+            let mut map = vec![vec![0usize; stamp_width + 1]];
+            let (body, body_map) = prose_rows(text, width as usize);
+            rows.extend(body);
+            map.extend(body_map);
+            rows.push(Line::default());
+            map.push(vec![text.len()]);
             a.cache.insert(
                 key.into(),
-                (
-                    label.into(),
-                    text.into(),
-                    edited.into(),
-                    width as usize,
-                    lines,
-                ),
+                Entry {
+                    label: label.into(),
+                    text: text.into(),
+                    edited: edited.into(),
+                    width: width as usize,
+                    rows,
+                    map,
+                },
             );
         }
     }
-    for i in active {
-        rows.extend(&a.cache[strval(&day.entries[i]["id"])].4)
+    let intro_rows = intro.len();
+    let body_rows: usize = active
+        .iter()
+        .map(|&i| a.cache[strval(&day.entries[i]["id"])].rows.len())
+        .sum();
+    let total = intro_rows + body_rows;
+    a.scroll = a.scroll.min(total.saturating_sub(height));
+    let start = total.saturating_sub(height + a.scroll);
+    let mut layout = FeedLayout {
+        x,
+        top: 3,
+        rows: Vec::new(),
+    };
+    let mut at = 0usize;
+    for item in &intro {
+        if at >= start && at < start + height {
+            let j = at - start;
+            line(f, x, 3 + j as u16, width, item.clone());
+            layout.rows.push(vec![None]);
+        }
+        at += 1;
     }
-    a.scroll = a.scroll.min(rows.len().saturating_sub(height));
-    let start = rows.len().saturating_sub(height + a.scroll);
-    for (j, row) in rows.into_iter().skip(start).take(height).enumerate() {
-        line(f, x, 3 + j as u16, width, (*row).clone())
+    if at < start + height {
+        for (pos, &i) in active.iter().enumerate() {
+            if at >= start + height {
+                break;
+            }
+            let entry = &a.cache[strval(&day.entries[i]["id"])];
+            for (r, item) in entry.rows.iter().enumerate() {
+                if at >= start + height {
+                    break;
+                }
+                if at >= start {
+                    let j = at - start;
+                    line(f, x, 3 + j as u16, width, item.clone());
+                    layout.rows.push(
+                        entry.map[r]
+                            .iter()
+                            .map(|&byte| Some(SourcePos { line: pos, byte }))
+                            .collect(),
+                    );
+                }
+                at += 1;
+            }
+        }
     }
+    if let Some((anchor, focus)) = a.selection {
+        let (lo, hi) = if anchor <= focus {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+        if lo != hi {
+            let area = f.area();
+            let buf = f.buffer_mut();
+            for (j, item) in layout.rows.iter().enumerate() {
+                let y = 3 + j as u16;
+                if y >= area.height {
+                    break;
+                }
+                let cells = item
+                    .len()
+                    .saturating_sub(1)
+                    .min(area.width.saturating_sub(x) as usize);
+                let mut run: Option<u16> = None;
+                for (col, cell) in item.iter().enumerate().take(cells) {
+                    let hit = cell.is_some_and(|p| lo <= p && p < hi);
+                    if hit && run.is_none() {
+                        run = Some(x + col as u16);
+                    }
+                    if !hit && let Some(from) = run.take() {
+                        for xx in from..x + col as u16 {
+                            buf[(xx, y)].set_style(inverse());
+                        }
+                    }
+                }
+                if let Some(from) = run {
+                    for xx in from..x + cells as u16 {
+                        buf[(xx, y)].set_style(inverse());
+                    }
+                }
+            }
+        }
+    }
+    a.feed = Some(layout);
 }
 // Match the Pi editor's inset suggestion list. Only the selected text is inverted.
 fn commands(f: &mut Frame, options: &[Command], choice: usize, inner: u16) -> u16 {
@@ -527,6 +697,7 @@ fn editor(f: &mut Frame, a: &App) -> u16 {
 }
 pub fn draw(f: &mut Frame, a: &mut App) {
     let area = f.area();
+    a.feed = None;
     // Include empty rows and gutters, even while resizing.
     f.buffer_mut()
         .set_style(area, Style::new().fg(BODY).bg(FIELD));
@@ -577,6 +748,8 @@ fn help_rows(dev: bool, width: u16) -> Vec<Row> {
         ("Enter", "Add an entry on today"),
         ("Shift+Enter", "Newline inside an entry"),
         ("Ctrl+C", "Clear the shared draft or cancel a local edit"),
+        ("PgUp/PgDn", "Scroll the journal"),
+        ("Drag", "Select text and copy on release"),
         ("/help", "Show this menu"),
         ("/tree", "c copy, e edit, l label, d delete (Ctrl+T)"),
         ("/open", "Open a journal by date (Ctrl+O)"),

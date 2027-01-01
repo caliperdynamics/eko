@@ -7,7 +7,7 @@ use crossterm::{
     event::{
         self, Event,
         KeyCode::{Backspace, Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Tab, Up},
-        KeyEvent, KeyEventKind, KeyModifiers as M,
+        KeyEvent, KeyEventKind, KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind,
     },
     execute, queue, terminal,
 };
@@ -91,6 +91,9 @@ pub struct App {
     pub plan: Option<Plan>,
     pub browser: crate::folder::Browser,
     pub scroll: usize,
+    pub selection: Option<(view::SourcePos, view::SourcePos)>,
+    pub feed: Option<view::FeedLayout>,
+    selecting: bool,
     pub archive: Vec<(String, String)>,
     pub filter: String,
     pub notice: String,
@@ -113,6 +116,14 @@ fn fuzzy(q: &str, s: &str) -> bool {
     let mut chars = s.chars();
     q.to_lowercase().chars().all(|c| chars.any(|x| x == c))
 }
+fn boundary(body: &str, at: usize) -> usize {
+    let mut at = at.min(body.len());
+    while at > 0 && !body.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 impl App {
     fn new(dev: bool) -> Result<Self> {
         let mut a = App {
@@ -139,6 +150,9 @@ impl App {
             plan: None,
             browser: Default::default(),
             scroll: 0,
+            selection: None,
+            feed: None,
+            selecting: false,
             archive: vec![],
             filter: String::new(),
             notice: String::new(),
@@ -273,6 +287,7 @@ impl App {
                     self.day = day;
                     self.current = d.into();
                     self.cache.clear();
+                    self.clear_selection();
                 }
             }
         }
@@ -416,6 +431,88 @@ impl App {
         self.editor.insert_str(text);
         self.checkpoint(&channel)
     }
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.selecting = false;
+    }
+    fn selection_text(&self) -> Option<String> {
+        let (anchor, focus) = self.selection?;
+        let (lo, hi) = if anchor <= focus {
+            (anchor, focus)
+        } else {
+            (focus, anchor)
+        };
+        if lo == hi {
+            return None;
+        }
+        let active = self.day.active();
+        let mut out = String::new();
+        for line in lo.line..=hi.line {
+            let Some(&entry) = active.get(line) else {
+                continue;
+            };
+            let body = strval(&self.day.entries[entry]["text"]);
+            let start = boundary(body, if line == lo.line { lo.byte } else { 0 });
+            let mut end = boundary(body, if line == hi.line { hi.byte } else { body.len() });
+            if end < start {
+                end = start;
+            }
+            if line > lo.line {
+                out.push('\n');
+            }
+            out.push_str(&body[start..end]);
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+    fn mouse(&mut self, m: MouseEvent) -> Result<()> {
+        self.notice.clear();
+        match m.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let up = m.kind == MouseEventKind::ScrollUp;
+                if self.mode != Write {
+                    let code = if up { Up } else { Down };
+                    return self.key(KeyEvent::new(code, M::NONE));
+                }
+                self.scroll = if up {
+                    self.scroll.saturating_add(3)
+                } else {
+                    self.scroll.saturating_sub(3)
+                };
+            }
+            MouseEventKind::Down(MouseButton::Left) if self.mode == Write => {
+                let pos = self.feed.as_ref().and_then(|f| f.hit(m.column, m.row));
+                self.selection = pos.map(|p| (p, p));
+                self.selecting = pos.is_some();
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.mode == Write => {
+                if self.selecting
+                    && let Some((anchor, _)) = self.selection
+                    && let Some(pos) = self.feed.as_ref().and_then(|f| f.hit(m.column, m.row))
+                {
+                    self.selection = Some((anchor, pos));
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.mode == Write => {
+                if !self.selecting {
+                    return Ok(());
+                }
+                self.selecting = false;
+                if let Some((anchor, _)) = self.selection {
+                    if let Some(pos) = self.feed.as_ref().and_then(|f| f.hit(m.column, m.row)) {
+                        self.selection = Some((anchor, pos));
+                    }
+                    if let Some(text) = self.selection_text() {
+                        crate::clipboard::copy(&text)?;
+                        self.notice = "Copied".into();
+                    } else {
+                        self.selection = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     fn open(&mut self, d: &str) -> Result<()> {
         ensure!(self.edit.is_null(), "Save or cancel the edit first");
         self.day = if d == today() {
@@ -432,6 +529,7 @@ impl App {
         self.mode = Write;
         self.scroll = 0;
         self.cache.clear();
+        self.clear_selection();
         Ok(())
     }
     fn command(&mut self, cmd: &str) -> Result<()> {
@@ -697,6 +795,7 @@ impl App {
         out
     }
     fn save(&mut self) -> Result<()> {
+        self.clear_selection();
         let draft = self.draft();
         let s = draft.trim_end();
         if s.is_empty() {
@@ -772,6 +871,7 @@ impl App {
                 .map(|(i, _)| self.day.entries[*i]["id"].clone());
             self.day = Day::parse(&self.day.date, raw);
             self.cache.clear();
+            self.clear_selection();
             if matches!(
                 self.mode,
                 Trash | Purge | Lists | TagList | ListInfo | ListEdit | ListRemove
@@ -958,7 +1058,7 @@ impl App {
                 Enter | Char('q') => self.mode = Write,
                 Up | PageUp => self.selected = self.selected.saturating_sub(1),
                 Down | PageDown => {
-                    self.selected = (self.selected + 1).min(if self.dev { 21 } else { 19 })
+                    self.selected = (self.selected + 1).min(if self.dev { 23 } else { 21 })
                 }
                 _ => {}
             },
@@ -1139,6 +1239,7 @@ impl App {
         Ok(())
     }
     fn key(&mut self, k: KeyEvent) -> Result<()> {
+        self.clear_selection();
         self.notice.clear();
         if self.mode != Write {
             return self.overlay(k);
@@ -1337,8 +1438,12 @@ impl App {
         Ok(())
     }
     fn event(&mut self, e: Event) -> Result<()> {
+        if matches!(e, Event::Paste(_)) {
+            self.clear_selection();
+        }
         match e {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.key(k)?,
+            Event::Mouse(m) => self.mouse(m)?,
             Event::Paste(s) if matches!(self.mode, Tutorial(_)) => {
                 match self.mode {
                     Tutorial(Page::Folder) if self.dir.as_os_str().is_empty() => {
@@ -1386,6 +1491,7 @@ impl Drop for Restore {
             terminal::EndSynchronizedUpdate,
             event::PopKeyboardEnhancementFlags,
             event::DisableBracketedPaste,
+            crossterm::style::Print("\x1b[?1006l\x1b[?1002l\x1b[?1000l"),
             terminal::LeaveAlternateScreen,
             crossterm::cursor::Show
         );
@@ -1426,7 +1532,8 @@ fn interactive(app: &mut App) -> Result<()> {
         io::stdout(),
         terminal::EnterAlternateScreen,
         event::EnableBracketedPaste,
-        // Leave mouse reporting off so the terminal owns drag selection and copy.
+        // Button and drag events only: Eko handles feed selection and scrolling.
+        crossterm::style::Print("\x1b[?1000h\x1b[?1002h\x1b[?1006h"),
         event::PushKeyboardEnhancementFlags(
             event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
         )
@@ -1627,11 +1734,28 @@ mod tests {
             return;
         }
         let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in ["pbcopy", "wl-copy", "xclip", "xsel"] {
+            let helper = bin.join(name);
+            fs::write(&helper, "#!/bin/sh\ncat > \"$HOME/clipboard\"\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("ui::tests::{name}")])
             .env("EKO_CONFIG_PATH", t.path().join("config.json"))
             .env("EKO_FIXTURE", name)
             .env("HOME", t.path())
+            .env("PATH", path)
             .output()
             .unwrap();
         assert!(
@@ -2036,6 +2160,128 @@ mod tests {
     }
     fn press(code: crossterm::event::KeyCode) -> Event {
         Event::Key(KeyEvent::new(code, M::NONE))
+    }
+    fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: M::NONE,
+        })
+    }
+    fn clipboard() -> Result<String> {
+        Ok(fs::read_to_string(
+            std::path::Path::new(&std::env::var("HOME")?).join("clipboard"),
+        )?)
+    }
+    fn rendered(t: &Terminal<TestBackend>) -> String {
+        let b = t.backend().buffer();
+        let area = *b.area();
+        (0..area.height)
+            .map(|y| {
+                (0..area.width)
+                    .map(|x| b[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    fn cell_for(a: &App, line: usize, byte: usize) -> (u16, u16) {
+        let layout = a.feed.as_ref().expect("feed layout");
+        for (j, row) in layout.rows.iter().enumerate() {
+            for (col, cell) in row.iter().enumerate() {
+                if *cell == Some(view::SourcePos { line, byte }) {
+                    return (layout.x + col as u16, layout.top + j as u16);
+                }
+            }
+        }
+        panic!("no feed cell for source {line}:{byte}");
+    }
+    #[test]
+    fn wheel_scrolls_feed_only() {
+        isolated("wheel_scrolls_feed_only", || {
+            let mut a = setup()?;
+            for i in 0..12 {
+                write(&mut a, &format!("entry number {i}"))?;
+            }
+            let mut t = Terminal::new(TestBackend::new(80, 24))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            a.process(mouse_event(MouseEventKind::ScrollUp, 10, 4))?;
+            assert_eq!(a.scroll, 3);
+            assert!(a.draft().is_empty());
+            for _ in 0..20 {
+                a.process(mouse_event(MouseEventKind::ScrollUp, 10, 4))?;
+                t.draw(|f| view::draw(f, &mut a))?;
+            }
+            let screen = rendered(&t);
+            assert!(screen.contains("entry number 0"), "{screen}");
+            assert!(!screen.contains("entry number 11"), "{screen}");
+            assert!(a.draft().is_empty());
+            for _ in 0..20 {
+                a.process(mouse_event(MouseEventKind::ScrollDown, 10, 4))?;
+                t.draw(|f| view::draw(f, &mut a))?;
+            }
+            assert_eq!(a.scroll, 0);
+            let screen = rendered(&t);
+            assert!(screen.contains("entry number 11"), "{screen}");
+            Ok(())
+        })
+    }
+    #[test]
+    fn drag_selection_copies_clean_source() {
+        isolated("drag_selection_copies_clean_source", || {
+            let mut a = setup()?;
+            let first = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+            let second = "second entry\nwith newline";
+            write(&mut a, first)?;
+            write(&mut a, second)?;
+            let mut t = Terminal::new(TestBackend::new(60, 24))?;
+            t.draw(|f| view::draw(f, &mut a))?;
+            let gamma = first.find("gamma").unwrap();
+            let lambda_end = first.find("lambda").unwrap() + "lambda".len();
+            let (x1, y1) = cell_for(&a, 0, gamma);
+            let (x2, y2) = cell_for(&a, 0, lambda_end);
+            a.process(mouse_event(MouseEventKind::Down(MouseButton::Left), x1, y1))?;
+            a.process(mouse_event(MouseEventKind::Drag(MouseButton::Left), x2, y2))?;
+            let expected = &first[gamma..lambda_end];
+            assert_eq!(a.selection_text().as_deref(), Some(expected));
+            t.draw(|f| view::draw(f, &mut a))?;
+            let b = t.backend().buffer();
+            assert_eq!(b[(x1, y1)].bg, ratatui::style::Color::Rgb(244, 244, 244));
+            a.process(mouse_event(MouseEventKind::Up(MouseButton::Left), x2, y2))?;
+            assert_eq!(a.notice, "Copied");
+            assert_eq!(clipboard()?, expected);
+            t.draw(|f| view::draw(f, &mut a))?;
+            let (sx, sy) = cell_for(&a, 0, 0);
+            let (ex, ey) = cell_for(&a, 1, second.len());
+            a.process(mouse_event(MouseEventKind::Down(MouseButton::Left), sx, sy))?;
+            a.process(mouse_event(MouseEventKind::Up(MouseButton::Left), ex, ey))?;
+            assert_eq!(clipboard()?, format!("{first}\n{second}"));
+            a.process(press(Char('x')))?;
+            assert!(a.selection.is_none());
+            assert_eq!(a.draft(), "x");
+            Ok(())
+        })
+    }
+    #[test]
+    fn wheel_moves_popup_selection() {
+        isolated("wheel_moves_popup_selection", || {
+            let mut a = setup()?;
+            a.command("help")?;
+            assert!(a.mode == Help);
+            a.process(mouse_event(MouseEventKind::ScrollDown, 4, 4))?;
+            assert_eq!(a.selected, 1);
+            a.process(mouse_event(MouseEventKind::ScrollUp, 4, 4))?;
+            assert_eq!(a.selected, 0);
+            a.process(press(Esc))?;
+            assert!(a.mode == Write);
+            write(&mut a, "line one")?;
+            write(&mut a, "line two")?;
+            a.command("tree")?;
+            a.process(mouse_event(MouseEventKind::ScrollDown, 4, 4))?;
+            assert_eq!(a.selected, 1);
+            Ok(())
+        })
     }
     #[test]
     fn independent_list_items() {
